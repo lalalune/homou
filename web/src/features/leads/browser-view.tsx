@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
 import { api, showError } from '@/lib/api'
+import { at } from '@/lib/place'
 import { TEAM_DOOR, useMe } from '@/lib/queries'
 import { hostOf, useAppInfo, useSiteCheck } from './data'
 import { PickFile, WatchSwitch } from './exports'
@@ -31,7 +32,7 @@ function openBeside(site: LeadSite) {
 export function BrowserView({ site, quiet }: { site: LeadSite; /** Something else on the page asks for attention. */ quiet: boolean }) {
   const { data } = useSiteCheck(site.url), app = useApp()
   if (!data) return <div role="status" className="grid min-h-0 flex-1 place-items-center text-[13px] text-muted-foreground"><span className="flex items-center gap-2"><Spinner />Opening {hostOf(site.url)}</span></div>
-  if (data.embeddable) return <iframe key={`${site.id} ${site.url}`} src={`/api/leads/frame/${site.id}`} title={site.name} className="min-h-0 w-full flex-1 border-0 bg-white" />
+  if (data.embeddable) return <iframe key={`${site.id} ${site.url}`} src={at(`/api/leads/frame/${site.id}`)} title={site.name} className="min-h-0 w-full flex-1 border-0 bg-white" />
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="cols-96 max-w-5xl items-start gap-8 p-4 md:p-6">
@@ -58,14 +59,14 @@ export function BesideButton({ site }: { site: LeadSite }) {
   return data?.embeddable ? <Button variant="ghost" size="sm" className="mr-2 ml-auto shrink-0 text-muted-foreground" onClick={() => openBeside(site)}><PanelRight /><span className="max-sm:sr-only">Open beside the CRM</span></Button> : null
 }
 /** What the desktop app would do here. Null for a teammate: theirs would be a CRM of its own. */
-function useApp(): { says: string; button: AppInfo | null } | null {
+export function useApp(): { says: string; button: AppInfo | null } | null {
   const { data } = useAppInfo(), me = useMe()
   if (TEAM_DOOR) return me?.role === 'owner' ? { says: 'Use the app on the computer you put your CRM online from.', button: null } : null
   return { says: data?.inApp ? 'You have it already: open Homou on this computer.' : '', button: data && !data.inApp ? data : null }
 }
 const LINE = 'npm run app'
 /** Opens the app when it was made in this folder already, says how to make it, or leads to the download. */
-function TheApp({ info, quiet }: { info: AppInfo; quiet: boolean }) {
+export function TheApp({ info, quiet }: { info: AppInfo; quiet: boolean }) {
   const open = useMutation({ mutationFn: () => api.post('/leads/app/open'), onSuccess: () => toast.success('The app is opening'), onError: showError }), [copied, setCopied] = useState(false), variant = quiet ? 'outline' : 'default'
   if (!info.mac) return <Button asChild variant={variant}><a href="https://homou.io/#download" target="_blank" rel="noreferrer">Get the app<ExternalLink /></a></Button>
   if (info.built) return <Button variant={variant} disabled={open.isPending} onClick={() => open.mutate()}>{open.isPending ? <Spinner /> : <ExternalLink />}Open the app</Button>

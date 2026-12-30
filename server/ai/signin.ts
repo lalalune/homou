@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { COMPANY } from '../../shared/models.ts'
+import { forHere } from '../lib/address.ts'
 import { currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { PORT } from '../lib/paths.ts'
@@ -40,7 +41,7 @@ const NEW_CLIENT = 'dynamic_agent_client', RESOURCE = 'https://api.openai.com/v1
 export function startSignIn(company: Other): string {
   if (company !== 'openai' && company !== 'openrouter') throw new AppError(`${COMPANY[company].name} has no sign-in for this. Use a key.`)
   for (const [state, w] of waiting) if (Date.now() - w.at > PATIENCE) waiting.delete(state)
-  const state = fresh(), nonce = fresh(), verifier = fresh(), code_challenge = base64(createHash('sha256').update(verifier).digest()), back = `http://127.0.0.1:${PORT}/auth/callback`
+  const state = forHere(fresh()), nonce = fresh(), verifier = fresh(), code_challenge = base64(createHash('sha256').update(verifier).digest()), back = `http://127.0.0.1:${PORT}/auth/callback`
   const clientId = getSetting<string>(KNOWN_AS) ?? NEW_CLIENT, before = plan()
   waiting.set(state, { company, verifier, nonce, clientId, back, at: Date.now(), by: currentActor().by })
   if (company === 'openrouter') return `${signInUrls.openrouter}?${new URLSearchParams({ callback_url: `http://localhost:${PORT}/auth/callback?state=${state}`, code_challenge, code_challenge_method: 'S256' })}`
@@ -78,7 +79,7 @@ async function withOpenRouter(w: Waiting, code: string) {
 // ---- The ChatGPT plan ----
 
 async function askToken(fields: Record<string, string>): Promise<Json> {
-  const res = await fetch(`${signInUrls.openai}/api/accounts/oauth/token`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000), body: new URLSearchParams({ ...fields, resource: RESOURCE }) })
+  const res = await fetch(`${signInUrls.openai}/api/accounts/oauth/token`, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30_000), body: new URLSearchParams({ ...fields, resource: RESOURCE }) })
   const answer = await res.json().catch(() => ({})) as Json
   if (!res.ok) throw new SaidNo(res.status, answer, res.headers)
   return answer
@@ -129,6 +130,6 @@ plans.openai = {
     const now = plan()
     if (!now) return
     removeSetting(PLAN)
-    void fetch(`${signInUrls.openai}/api/accounts/oauth/revoke`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000), body: new URLSearchParams({ token: now.refresh, token_type_hint: 'refresh_token', client_id: now.clientId }) }).catch(() => {})
+    void fetch(`${signInUrls.openai}/api/accounts/oauth/revoke`, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30_000), body: new URLSearchParams({ token: now.refresh, token_type_hint: 'refresh_token', client_id: now.clientId }) }).catch(() => {})
   },
 }

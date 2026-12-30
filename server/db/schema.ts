@@ -139,6 +139,7 @@ export const customFields = sqliteTable('custom_fields', {
   type: text({ enum: ['text', 'longtext', 'number', 'money', 'date', 'select', 'multiselect', 'checkbox', 'url', 'email', 'phone', 'member'] }).notNull().default('text'),
   options: json<string[]>().notNull().default([]),
   position: integer().notNull().default(0),
+  folder: text(),
   createdAt: createdAt(),
 }, t => [uniqueIndex('custom_fields_key').on(t.object, t.key)])
 
@@ -191,7 +192,7 @@ export const opportunities = sqliteTable('opportunities', {
   assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('opps_stage').on(t.stageId), index('opps_contact').on(t.contactId), index('opps_project').on(t.projectId), index('opps_segment').on(t.segmentId), whose('opps_assigned', t.assignedId)])
+}, t => [index('opps_stage').on(t.stageId, t.position), index('opps_contact').on(t.contactId), index('opps_project').on(t.projectId), index('opps_segment').on(t.segmentId), whose('opps_assigned', t.assignedId)])
 
 /**
  * What was deleted and can still come back, for 30 days (services/trash.ts). Nothing else about it changes: while it has a row here,
@@ -458,7 +459,7 @@ export const activities = sqliteTable('activities', {
   meta: json<Record<string, unknown>>().notNull().default({}),
   memberId: text(),
   createdAt: createdAt(),
-}, t => [index('activities_contact').on(t.contactId, t.createdAt), index('activities_type').on(t.type, t.createdAt), index('activities_opportunity').on(t.opportunityId), whose('activities_member', t.memberId, t.createdAt)])
+}, t => [index('activities_contact').on(t.contactId, t.createdAt), index('activities_type').on(t.type, t.createdAt), index('activities_opportunity').on(t.opportunityId), index('activities_company').on(t.companyId, t.createdAt).where(sql`${t.companyId} is not null`), whose('activities_member', t.memberId, t.createdAt)])
 
 export const smartLists = sqliteTable('smart_lists', {
   id: id(),
@@ -490,6 +491,7 @@ export const workflows = sqliteTable('workflows', {
   id: id(),
   name: text().notNull(),
   description: text(),
+  folder: text(),
   /** `paused` holds everybody where they are. */
   status: text({ enum: ['draft', 'published', 'paused'] }).notNull().default('draft'),
   draft: json<WorkflowGraph>().notNull(),
@@ -649,7 +651,7 @@ export const aiRuns = sqliteTable('ai_runs', {
   memberId: text(),
   createdAt: createdAt(),
   finishedAt: integer(),
-}, t => [index('ai_runs_kind').on(t.kind, t.createdAt), index('ai_runs_agent').on(t.agentId, t.createdAt), index('ai_runs_contact').on(t.contactId)])
+}, t => [index('ai_runs_kind').on(t.kind, t.createdAt), index('ai_runs_agent').on(t.agentId, t.createdAt), index('ai_runs_contact').on(t.contactId), index('ai_runs_spent').on(t.createdAt, t.model, t.costUsd)])
 
 export const approvals = sqliteTable('approvals', {
   id: id(),
@@ -908,7 +910,7 @@ export const numbers = sqliteTable('numbers', { number: text().primaryKey(), mem
 export const turns = sqliteTable('turns', { listId: text().notNull(), memberId: text().notNull(), given: integer().notNull().default(0), lastAt: integer().notNull().default(0) }, t => [primaryKey({ columns: [t.listId, t.memberId] })])
 
 // From here on it stays on this computer, see LOCAL_TABLES in server/sync/tables.ts.
-export const memberLogins = sqliteTable('member_logins', { memberId: text().primaryKey(), password: text(), passwordAt: integer(), totp: text(), totpLast: integer(), recovery: json<string[]>().notNull().default([]) })
+export const memberLogins = sqliteTable('member_logins', { memberId: text().primaryKey(), password: text(), passwordAt: integer(), totp: text(), totpAt: integer(), totpLast: integer(), recovery: json<string[]>().notNull().default([]), emailAt: integer() })
 /** `id` is only the fingerprint of what the browser holds. */
 export const sessions = sqliteTable('sessions', { id: text().primaryKey(), memberId: text().notNull(), createdAt: createdAt(), seenAt: integer().notNull(), endsAt: integer().notNull(), provedAt: integer(), device: text(), ip: text() }, t => [index('sessions_member').on(t.memberId)])
 /** Invitations and new passwords. Only the fingerprint of the link. */
@@ -967,7 +969,6 @@ export const syncConflicts = sqliteTable('sync_conflicts', {
   createdAt: createdAt(),
 }, t => [index('sync_conflicts_created').on(t.createdAt)])
 
-/** Personal API tokens for outside scripts and tools. Only the SHA-256 hash is kept. */
 export const apiTokens = sqliteTable('api_tokens', {
   id: id(),
   name: text().notNull(),
@@ -981,7 +982,6 @@ export const apiTokens = sqliteTable('api_tokens', {
   createdAt: createdAt(),
 }, t => [index('api_tokens_user').on(t.userId)])
 
-/** Short-lived locks so two people or tools do not write to the same contact at once. */
 export const contactLocks = sqliteTable('contact_locks', {
   targetKey: text().primaryKey(),
   ownerId: text().notNull(),

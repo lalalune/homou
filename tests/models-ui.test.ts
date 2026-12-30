@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AiRunView } from '../shared/ai.ts'
 import { COMPANIES, COMPANY, companyOf, fullName, isModelChoice, limitsOf, plainName, priceWords, ranOn, unfit, type AiProblem, type CompanyKey, type CompanyState, type Model, type ModelId, type ModelsView } from '../shared/models.ts'
 
@@ -25,7 +25,7 @@ const CREDITS: AiProblem = { code: 'credits', message: 'Your Anthropic account i
 function world(on: CompanyKey[], more: { problems?: Partial<Record<CompanyKey, AiProblem>>; listedAt?: number | null } = {}): ModelsView {
   const models = MODELS.filter(m => on.includes(m.company)), of = (tier: string) => models.find(m => m.company === on[0] && m.tier === tier)?.id ?? null
   const companies = COMPANIES.map((key): CompanyState => ({ key, connected: on.includes(key), mode: on.includes(key) ? 'key' : null, keyHint: null, signin: null, address: null, problem: more.problems?.[key] ?? null, spentThisMonthUsd: 0, listedAt: more.listedAt === undefined ? 1 : more.listedAt }))
-  const view = { companies, models, uses: { smart: of('smart'), fast: of('fast'), best: of('best') }, chosen: { smart: null, fast: null } }
+  const view = { companies, models, uses: { smart: of('smart'), fast: of('fast'), best: of('best') }, chosen: { smart: null, fast: null }, listens: null }
   queryClient.setQueryData(MODELS_KEY, view)
   return view
 }
@@ -49,6 +49,8 @@ describe('the words about a model', () => {
     expect(priceWords(model('openai/x', null), 'signin')).toBe('In your ChatGPT plan')
   })
   it('says what it cannot do before it is chosen', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 24) })
+    onTestFinished(() => { vi.useRealTimers() })
     const words = MODELS.find(m => m.id === 'groq/some/words-only')!, grok = model('grok/grok-4.7', 'smart', { can: { ...ALL, pdf: false }, endsOn: '2027-01-14' })
     expect(unfit(words, 'tools')).toMatch(/only works for writing/)
     expect(unfit(words, 'words')).toBeNull()
@@ -59,7 +61,7 @@ describe('the words about a model', () => {
   it('tells for every company how to get in', () => {
     for (const key of COMPANIES) {
       const { steps, keyUrl, billingUrl, gives } = COMPANY[key]
-      expect(steps, key).toHaveLength(3)
+      expect(steps, key).toHaveLength(key === 'perplexity' ? 0 : 3)
       // The cards are one line high.
       expect(gives.length, key).toBeLessThanOrEqual(54)
       if (key !== 'ollama') for (const url of [keyUrl, billingUrl]) expect(url, key).toMatch(/^https:\/\//)

@@ -15,8 +15,8 @@ import { holdView, turnOn } from '../lib/hold.ts'
 import { body, num } from '../lib/http.ts'
 import { inParts } from '../lib/parts.ts'
 import { DATA_DIR } from '../lib/paths.ts'
-import { normalizePhone, tidyPhone } from '../lib/phone.ts'
-import { allPrefs, getAccount, getSetting, setAccount, setPref, setSetting } from '../lib/settings.ts'
+import { normalizeEmail, normalizePhone, tidyPhone } from '../lib/phone.ts'
+import { allPrefs, FOLDER_PREFS, getAccount, getSetting, setAccount, setPref, setSetting } from '../lib/settings.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { bringBack } from '../providers/google-sync.ts'
 import { readNotices } from '../services/activity.ts'
@@ -30,11 +30,13 @@ import * as companies from '../services/companies.ts'
 import * as bulk from '../services/contact-bulk.ts'
 import * as people from '../services/contacts.ts'
 import * as csv from '../services/csv.ts'
+import { editMany, wouldStart } from '../services/edit-many.ts'
 import * as conv from '../services/conversations.ts'
 import * as fields from '../services/fields.ts'
 import * as shelf from '../host/shelf.ts'
 import * as files from '../services/files.ts'
 import * as lists from '../services/lists.ts'
+import { assertNobodys, tellEmail } from '../services/logins.ts'
 import { changeMany, listMany } from '../services/many.ts'
 import * as msg from '../services/messages.ts'
 import * as opps from '../services/opportunities.ts'
@@ -126,6 +128,8 @@ crm.post('/contacts/tags', async c => {
   for (const [names, on] of [[b.add, true], [b.remove, false]] as const) for (const name of names) for (const some of await inParts(b.ids, 500, part => tags.tagMany(part, name, on))) for (const id of some) touched.add(id)
   return c.json({ changed: [...touched] })
 })
+crm.post('/contacts/many', async c => c.json(await editMany('contacts', await body(c, input.manyContacts))))
+crm.post('/contacts/many/check', async c => c.json(wouldStart('contacts', await body(c, input.manyContacts))))
 crm.post('/contacts/:id/merge', async c => { const b = await body(c, z.object({ otherId: z.string(), take: z.array(z.string()).optional() })); return c.json(people.mergeContacts(c.req.param('id'), b.otherId, b.take)) })
 crm.get('/contacts/:id/conversation', c => c.json(conv.getConversation(conv.ensureConversation(c.req.param('id')).id)))
 
@@ -147,6 +151,8 @@ crm.get('/companies/export.csv', c => {
 crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search', 'projectId', 'segmentId'), limit: num(c, 'limit') })))
 crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website', 'domain'))))
 crm.post('/companies', async c => c.json(companies.createCompany(await body(c, input.companyInput))))
+crm.post('/companies/many', async c => c.json(await editMany('companies', await body(c, input.manyCompanies))))
+crm.post('/companies/many/check', async c => c.json(wouldStart('companies', await body(c, input.manyCompanies))))
 crm.get('/companies/:id', c => c.json(orDeleted(c.req.param('id'), companies.getCompany)))
 crm.patch('/companies/:id', async c => c.json(companies.updateCompany(c.req.param('id'), await body(c, input.companyInput))))
 crm.delete('/companies/:id', c => { trash.deleteCompany(c.req.param('id')); return c.json(ok) })
@@ -159,7 +165,7 @@ crm.post('/tags/:id/merge', async c => { tags.mergeTag(c.req.param('id'), (await
 crm.delete('/tags/:id', c => { tags.deleteTag(c.req.param('id')); return c.json(ok) })
 crm.get('/fields', c => c.json(fields.listFields()))
 crm.post('/fields', async c => c.json(fields.createField(await body(c, input.fieldInput.partial({ type: true, options: true, position: true })))))
-crm.post('/fields/order', async c => { fields.orderFields((await body(c, ids)).ids); return c.json(ok) })
+crm.post('/fields/order', async c => { const b = await body(c, ids.extend({ folders: z.record(z.string(), input.fieldInput.shape.folder).optional() })); fields.orderFields(b.ids, b.folders); return c.json(ok) })
 crm.patch('/fields/:id', async c => c.json(fields.updateField(c.req.param('id'), await body(c, input.fieldInput.omit({ object: true, key: true }).partial().extend({ renames: z.record(z.string(), z.string()).optional() })))))
 crm.delete('/fields/:id', c => c.json(fields.deleteField(c.req.param('id'))))
 crm.get('/values', c => c.json(fields.listValues()))
@@ -182,6 +188,8 @@ crm.get('/opportunities', c => c.json(opps.listOpportunities({ ...q(c, 'pipeline
 crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose, projectId: z.string().min(1).max(64), segmentId: z.string().min(1).max(64) }).partial()))))
 crm.get('/opportunities/lost-reasons', c => c.json(opps.lostReasons()))
 crm.post('/opportunities', async c => c.json(opps.createOpportunity(await body(c, input.opportunityInput.extend({ contactName: z.string().max(500).optional(), companyName: z.string().max(500).optional() })))))
+crm.post('/opportunities/many', async c => c.json(await editMany('opportunities', await body(c, input.manyOpportunities))))
+crm.post('/opportunities/many/check', async c => c.json(wouldStart('opportunities', await body(c, input.manyOpportunities))))
 crm.get('/opportunities/:id', c => c.json(orDeleted(c.req.param('id'), opps.getOpportunity)))
 crm.patch('/opportunities/:id', async c => c.json(opps.updateOpportunity(c.req.param('id'), await body(c, input.opportunityInput))))
 crm.delete('/opportunities/:id', c => { trash.deleteOpportunity(c.req.param('id')); return c.json(ok) })
@@ -232,7 +240,7 @@ crm.get('/files/:id/content', c => {
 })
 
 // Conversations and messages
-crm.get('/conversations', c => c.json(conv.listConversations({ ...q(c, 'view', 'channel', 'number', 'mailbox', 'search', 'who', 'tag', 'about'), limit: num(c, 'limit') })))
+crm.get('/conversations', c => c.json(conv.listConversations({ ...q(c, 'view', 'channel', 'number', 'mailbox', 'search', 'who', 'tag', 'follower', 'mention', 'direction', 'outbound', 'call'), limit: num(c, 'limit') })))
 crm.get('/conversations/left-out', c => c.json(strangers.leftOut()))
 crm.post('/conversations/left-out/person', async c => c.json(await bringBack((await body(c, z.object({ id: z.string() }))).id)))
 crm.get('/conversations/counts', c => c.json(conv.countConversations(c.req.query('who'))))
@@ -316,17 +324,21 @@ crm.get('/connections', c => c.json(connectionStatus()))
 crm.get('/account', c => {
   // Where the data lies on that computer, and the first person's own address and phone, are nobody else's business.
   const { role } = visitorOf(c).person, account = getAccount(), theirs = { ownerEmail: '', ownerPhone: '', emailSignature: '' }
-  return c.json({ ...account, ...(role === 'member' && theirs), practiceMode: getSetting('practice_mode') === true, sampleLoaded: sampleLoaded(), primaryCalendarId: getSetting<string>('primary_calendar'), dataDir: role === 'owner' ? DATA_DIR : '' })
+  return c.json({ ...account, ...(role === 'member' && theirs), logo: getSetting<string>('logo') ?? '', practiceMode: getSetting('practice_mode') === true, sampleLoaded: sampleLoaded(), primaryCalendarId: getSetting<string>('primary_calendar'), dataDir: role === 'owner' ? DATA_DIR : '' })
 })
 crm.patch('/account', async c => {
-  const patch = await body(c, input.accountInput), was = getAccount(), owner = visitorOf(c).person.role === 'owner'
+  const { logo, ...patch } = await body(c, input.accountInput), was = getAccount(), owner = visitorOf(c).person.role === 'owner'
   // With a team these are the first person's own, who signs in with that email. Registering for texts fills them in when they are empty.
   if (!alone() && (['ownerName', 'ownerEmail', 'ownerPhone', 'emailSignature'] as const).some(k => patch[k] !== undefined && patch[k] !== was[k] && (was[k] || !owner))) throw new AppError(`${nameOf(null) || 'The first person'} changes this under My profile`, { status: 403, code: 'no_right' })
   // Both can be put into messages to customers.
   if (patch.ownerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.ownerEmail.trim())) throw new AppError(`"${patch.ownerEmail}" is not an email address`)
   if (patch.ownerPhone && !normalizePhone(patch.ownerPhone)) throw new AppError(`"${patch.ownerPhone}" is not a valid phone number`)
   if (patch.ownerPhone) patch.ownerPhone = tidyPhone(patch.ownerPhone)
+  const mine = visitorOf(c).person.id === FIRST_ID && patch.ownerEmail !== undefined && patch.ownerEmail !== was.ownerEmail
+  if (mine) await assertNobodys(FIRST_ID, normalizeEmail(patch.ownerEmail))
+  if (logo !== undefined) setSetting('logo', logo)
   setAccount(patch)
+  if (mine) await tellEmail(FIRST_ID)
   return c.json(ok)
 })
 crm.post('/account/practice', async c => { setSetting('practice_mode', (await body(c, z.object({ on: z.boolean() }))).on); return c.json(ok) })
@@ -346,4 +358,4 @@ crm.get('/hold', c => c.json(holdView()))
 crm.delete('/hold', c => { turnOn(); return c.json(ok) })
 /** Per-screen choices such as columns and board settings, kept with the data so they never reset. */
 crm.get('/prefs', c => c.json(allPrefs()))
-crm.put('/prefs/:key', async c => { setPref(c.req.param('key'), (await body(c, z.object({ value: z.unknown() }))).value); return c.json(ok) })
+crm.put('/prefs/:key', async c => { const key = c.req.param('key'); setPref(key, (await body(c, z.object({ value: FOLDER_PREFS.includes(key) ? input.folderNames : z.unknown() }))).value); return c.json(ok) })

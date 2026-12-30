@@ -64,7 +64,7 @@ it('gives way to better news about the same message', () => {
 })
 it('tells about answers to an email campaign, a pause and nothing twice', async () => {
   const people = ['Ann Low', 'Ben Fox', 'Cid Ray'].map(person), w = createWorkflow({ name: 'Clinics', list: true, graph: { triggers: [], steps: fromEmails([{ id: 's', waitDays: 0, wordings: [{ subject: 'Hi', html: '<p>Hello</p>' }] }]) }, settings: { sending: { stopForCompany: false } } })
-  addPeople(w.id, { contactIds: people.map(p => p.id) })
+  await addPeople(w.id, { contactIds: people.map(p => p.id) })
   publish(w.id, { practice: true })
   for (const p of people) await sendMessage({ contactId: p.id, channel: 'email', subject: 'Hi', body: 'Hello', practice: true, origin: { workflowId: w.id, stepId: 's', variantId: 'a' } })
   await eventsSettled(); db.delete(notifications).run()
@@ -87,4 +87,9 @@ it('survives a night of answers', async () => {
   expect(bell()).toEqual([['12 people wrote to you', '/conversations?view=unread']])
   const list = await (await app.request('http://localhost:4747/api/notifications', { headers: { host: 'localhost:4747' } }, { door: 'home' })).json() as unknown[]
   expect(list).toHaveLength(1)
+})
+
+it('keeps what kind of news it is for somebody alone too, so they can choose what their computer shows', () => {
+  wrote('Ann'); notify('Ann is waiting', { kind: 'question' }); notify('A mailbox paused itself')
+  expect(db.select().from(notifications).all().map(n => [n.title, n.kind])).toEqual(expect.arrayContaining([['Ann is waiting', 'question'], ['A mailbox paused itself', 'trouble']]))
 })

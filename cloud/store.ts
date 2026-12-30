@@ -3,7 +3,7 @@ import { TAB_ICON } from '../shared/logo.ts'
 
 export type Statement = { bind(...values: unknown[]): Statement; run(): Promise<{ meta: { changes: number } }>; all<T>(): Promise<{ results: T[] }>; first<T>(): Promise<T | null> }
 export type Database = { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<{ meta: { changes: number } }[]> }
-export type Env = { DB: Database; /** Only the CRM knows it. */ SYNC_KEY: string; /** Signs counted links. */ SIGN_KEY: string; /** Optional local-first sync endpoint for instant unsubscribe and booking forwarding. */ EDGE_SYNC_URL?: string; EDGE_SYNC_TOKEN?: string; PROJECT_ID?: string }
+export type Env = { DB: Database; /** Only the CRM knows it. */ SYNC_KEY: string; /** Signs counted links. */ SIGN_KEY: string }
 export type Ctx = { waitUntil(job: Promise<unknown>): void }
 
 /** The CRM runs these before each upload, so they must be safe to repeat. A `TABLES` list exported from booking.ts is added. */
@@ -34,22 +34,6 @@ export function tooMany(request: Request, what: string, max: number) {
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s)
-const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
-
-/** Forwards a public unsubscribe or booking event to a configured sync worker without delaying the visitor. */
-export function forwardEdgeEvent(env: Env, ctx: Ctx, kind: 'unsubscribe' | 'booking', opts: { eventId: string; target?: string; reason?: string; payload?: Record<string, unknown> }) {
-  if (!env.EDGE_SYNC_URL || !env.EDGE_SYNC_TOKEN || !env.PROJECT_ID) return
-  const url = `${env.EDGE_SYNC_URL.replace(/\/+$/, '')}/v2/workspaces/${encodeURIComponent(env.PROJECT_ID)}/edge/events`
-  const job = (async () => {
-    const targetHash = opts.target ? hex(await crypto.subtle.digest('SHA-256', bytes(opts.target.trim().toLowerCase()))) : undefined
-    await fetch(url, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${env.EDGE_SYNC_TOKEN}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ eventId: opts.eventId, kind, ...(targetHash && { targetHash }), ...(opts.reason && { reason: opts.reason }), ...(opts.payload && { payload: opts.payload }), occurredAt: Date.now() }),
-    })
-  })()
-  ctx.waitUntil(job.catch(err => console.error(String(err))))
-}
 /** Takes the same time wherever the two differ. */
 export async function same(a: string, b: string) {
   const [x, y] = (await Promise.all([a, b].map(s => crypto.subtle.digest('SHA-256', bytes(s))))).map(d => new Uint8Array(d))
@@ -72,12 +56,13 @@ export async function readJson<T>(request: Request, max: number): Promise<T | nu
 export const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 /** The logo of Homou in the browser tab, on every page here. The page itself is the owner's and says nothing of it. */
 export const ICON = `<link rel="icon" href="${TAB_ICON}">`
-/** A small page with a title, a line and maybe a button. `body` is html. */
-export const page = (title: string, body = '', status = 200) => new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title>${ICON}<style>
-:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;background:light-dark(#fff,#111);color:light-dark(#18181b,#f4f4f5)}
+export type Theme = 'light' | 'dark' | 'auto'
+export const SCHEME = { light: 'light', dark: 'dark', auto: 'light dark' }
+export const page = (title: string, body = '', status = 200, embed?: Theme) => new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title>${ICON}<style>
+:root{color-scheme:${SCHEME[embed ?? 'auto']}}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;font:16px/1.5 system-ui,sans-serif;background:light-dark(#fff,#111);color:light-dark(#18181b,#f4f4f5)}
 main{max-width:24rem;text-align:center}h1{margin:0 0 8px;font-size:20px;line-height:1.3;font-weight:600;text-wrap:balance}p{margin:0;color:light-dark(#62626b,#a1a1aa);text-wrap:pretty}form{margin:24px 0 0}
 button{font:inherit;font-weight:500;padding:10px 20px;border:0;border-radius:8px;background:light-dark(#18181b,#f4f4f5);color:light-dark(#fff,#18181b);cursor:pointer}button:hover{opacity:.88}button:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}
 </style></head><body><main><h1>${escape(title)}</h1>${body}</main></body></html>`, {
   status,
-  headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex', 'content-security-policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" },
+  headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex', 'content-security-policy': `default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors ${embed ? '*' : "'none'"}` },
 })

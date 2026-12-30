@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Copy, Plus, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { MemberView, NewContacts, Shares, TeamSettings as Settings } from '@shared/team'
 import { ROLES } from '@shared/people'
@@ -34,12 +33,13 @@ const saveSettings = (patch: { newContacts: NewContacts }) => {
 
 export function TeamSettings() {
   const me = useMe(), people = usePeopleInTeam(), { data: settings } = useQuery({ queryKey: SETTINGS, queryFn: () => api.get<Settings>('/team/settings') }), { phone, google: mail } = useConnections().data ?? {}, google = mail?.connected ?? false
-  const [params, setParams] = useSearchParams(), [adding, setAdding] = useState(false), [log, setLog] = useState(false), [find, setFind] = useState(''), [link, setLink] = useState<{ p: MemberView; link: string }>(), [shown, setShown] = useState(false), [leaving, setLeaving] = useState<string>(), [old, setOld] = useState(false)
+  const [params, setParams] = useSearchParams(), [log, setLog] = useState(false), [find, setFind] = useState(''), [link, setLink] = useState<{ p: MemberView; link: string }>(), [shown, setShown] = useState(false), [leaving, setLeaving] = useState<string>(), [old, setOld] = useState(false)
   if (!me) return null
-  const show = (id: string | null) => setParams(now => { const next = new URLSearchParams(now); if (id) next.set('person', id); else next.delete('person'); return next })
+  const put = (key: 'person' | 'add', value: string | null) => setParams(now => { const next = new URLSearchParams(now); if (value) next.set(key, value); else next.delete(key); return next })
+  const show = (id: string | null) => put('person', id), setAdding = (on: boolean) => put('add', on ? '1' : null)
   const makes: Makes = { onLink: (p, url) => { setLink({ p, link: url }); setShown(true) }, onLeave: p => setLeaving(p.id) }
   // Around both, so the window stays open while the page behind it becomes the one of a team.
-  const withAdd = (page: ReactNode) => <><AddTeammates me={me} open={adding} onClose={() => setAdding(false)} settings={settings} onBack={p => { setAdding(false); void bringBack(p, makes) }} />{page}</>
+  const withAdd = (page: ReactNode) => <><AddTeammates me={me} open={params.has('add')} onClose={() => setAdding(false)} settings={settings} onBack={p => { setAdding(false); void bringBack(p, makes) }} />{page}</>
   const add = <Button size="sm" onClick={() => setAdding(true)}><Plus />Add teammate</Button>, called = 'truncate font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50 focus-visible:after:ring-inset'
   /** `more`: at the right end. */
   const line = (p: MemberView, more?: { standing: ReactNode; menu: ReactNode }) => (
@@ -47,7 +47,7 @@ export function TeamSettings() {
       <Face person={p} className="size-8" />
       <span className="min-w-0 flex-1">
         <span className="flex h-5 items-center gap-2">
-          {p.id === me.id ? <Link to="/settings/profile" className={called}>{p.name || 'You'}</Link> : <button type="button" onClick={() => show(p.id)} className={called}>{p.name}</button>}
+          <button type="button" onClick={() => show(p.id)} className={called}>{p.name || 'You'}</button>
           {p.id === me.id && p.name && <Badge variant="secondary">You</Badge>}{p.role !== 'member' && <Badge variant="outline" className="font-normal text-muted-foreground">{ROLES[p.role]}</Badge>}
         </span>
         <span className="block truncate text-[13px] text-muted-foreground tabular-nums">{p.email}{p.number && <span className={cn(more && 'max-sm:hidden')}>{p.email && ' · '}{phoneText(p.number)}</span>}</span>
@@ -61,6 +61,7 @@ export function TeamSettings() {
     <div className="space-y-3">
       <div className="flex items-center gap-4"><p className="mr-auto text-[13px] text-pretty text-muted-foreground">Give contacts, tasks and phone numbers to teammates. As many as you like, for free.</p>{add}</div>
       <ul className="rounded-lg border">{line({ ...me, email: mail?.email || me.email, number: phone?.number ?? null })}</ul>
+      <PersonSheet me={me} p={params.get('person') === me.id ? me : undefined} settings={settings} onClose={() => show(null)} {...makes} />
     </div>,
   )
   if (!people || !settings) return withAdd(<Skeleton className="h-64" />)

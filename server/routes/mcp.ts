@@ -26,7 +26,7 @@ export function createMcpRoutes(getApp: () => Hono) {
     const res = await app.request(`${proto}://${host}/api${path}${qs ? `?${qs}` : ''}`, { method, headers: h, body: rawBody }, { door: doorOf(c) })
     const text = await res.text()
     let data: unknown = text
-    try { data = text ? JSON.parse(text) : {} } catch { /* non-JSON body such as CSV */ }
+    try { data = text ? JSON.parse(text) : {} } catch { }
     return { ok: res.ok, status: res.status, data, text }
   }
 

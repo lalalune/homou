@@ -88,7 +88,7 @@ describe('email campaigns', () => {
     const steps = (html: string) => ({ triggers: [], steps: fromEmails([{ waitDays: 0, wordings: [{ subject: 'Hello', html }] }]) }), w = createWorkflow({ name: 'Bakers', list: true, graph: steps('') })
     const empty = await using('Start it in practice', ['switch_workflow', { workflowId: 'Bakers', to: 'on', practice: true }])
     expect(empty.steps[0].status).toBe('failed'); expect(empty.said[0]).toContain('not even in practice'); expect(listApprovals('pending')).toEqual([])
-    saveWorkflow(w.id, { graph: steps('<p>Hi</p>') }); addPeople(w.id, { contactIds: [createContact({ firstName: 'Cy', email: 'cy@bakery.example' }).id] })
+    saveWorkflow(w.id, { graph: steps('<p>Hi</p>') }); await addPeople(w.id, { contactIds: [createContact({ firstName: 'Cy', email: 'cy@bakery.example' }).id] })
     const ready = await using('Start it in practice', ['get_workflow', { workflowId: 'Bakers' }], ['switch_workflow', { workflowId: 'Bakers', to: 'on', practice: true }], ['switch_workflow', { workflowId: 'Bakers', to: 'on' }])
     expect(ready.said[0]).toMatch(/mailbox.*To try it in practice, nothing is missing\./)
     expect(ready.steps.map(s => s.status)).toEqual(['done', 'waiting', 'failed']); expect(ready.steps[1].label).toBe('Try "Bakers" in practice: 1 email to 1 person, nothing is really sent')
@@ -119,9 +119,9 @@ describe('looking things up', () => {
 
 describe('what is on screen', () => {
   it('goes by the same filters as the screen itself', () => {
-    const answered = listConversations({ view: 'open', channel: 'campaign' })
+    const answered = listConversations({ view: 'all', channel: 'campaign' })
     expect(answered.length).toBeGreaterThan(0)
-    expect(lookAt('/conversations?channel=campaign').text).toContain(`only people who answered an email campaign: ${answered.length}.`)
+    expect(lookAt('/conversations?view=all&channel=campaign').text).toContain(`only people who replied to an email campaign: ${answered.length}.`)
     const all = queryCompanies(), cold = queryCompanies({ cold: true })
     expect(cold.total).toBeGreaterThan(0)
     expect(lookAt('/companies').text).toContain(`Companies: ${all.total}`); expect(lookAt('/companies?list=cold').text).toContain(`: ${cold.total}`)
@@ -129,7 +129,7 @@ describe('what is on screen', () => {
   it('sees who is in an automation, and only the ones that are shown', () => {
     const w = listSummaries().find(x => x.campaign && x.answered)!, { total } = listPeople(w.id, { show: 'replied' }), { text } = lookAt(`/workflows/${w.id}?tab=people&show=replied`)
     expect(total).toBeGreaterThan(0)
-    expect(text).toContain(`marked "replied": ${total}`); expect(text.match(/: Answered/g)).toHaveLength(Math.min(25, total))
+    expect(text).toContain(`marked "replied": ${total}`); expect(text.match(/: Replied/g)).toHaveLength(Math.min(25, total))
     expect(lookAt(`/workflows/${w.id}?tab=people&q=nobody-has-this-name`).text).toContain('searching for "nobody-has-this-name": 0.')
     expect(lookAt(`/workflows/${w.id}`).text).not.toContain('People in it')
   })

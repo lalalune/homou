@@ -104,6 +104,7 @@ export type ModelsView = {
   uses: Record<ModelTier, ModelId | null>
   /** What you picked yourself. Null: it goes by itself. */
   chosen: { smart: ModelId | null; fast: ModelId | null }
+  listens: CompanyKey | null
 }
 export type ConnectInput = { mode: 'signin' } | { mode: 'key'; key: string } | { mode: 'local'; address?: string }
 /** `data` of an error that comes from calling a model (codes not_connected, ai_limit, ai_busy, offline, ai_timeout, ai_failed, ai_refused, model_gone, model_closed, too_big). With nothing connected at all it is the word 'claude', which stands for any AI. */
@@ -183,11 +184,9 @@ export const COMPANY: Record<CompanyKey, Company> = {
     note: 'The free plan allows too little per minute for agents and longer questions. The Developer plan is pay per use.',
   },
   perplexity: {
-    name: 'Perplexity', by: 'Perplexity', gives: 'Models from several companies in one account.', costs: 'Pay per use', words: 'sonar', more: true,
-    billed: 'Billed by Perplexity for what you use, apart from Perplexity Pro.',
+    name: 'Perplexity', by: 'Perplexity', gives: 'Web search for AI research, and an AI of its own.', costs: 'Pay per use', words: 'sonar web search internet research look up', more: true,
     keyUrl: 'https://console.perplexity.ai/project/keys', keyLooks: 'pplx-…', billingUrl: 'https://console.perplexity.ai/project/billing',
-    steps: ['Add some credit', 'Make a key and copy it', 'Paste it here'],
-    note: 'It answers from your CRM like the others. The web search Perplexity is known for is not part of this.',
+    steps: [],
   },
   ollama: {
     name: 'Ollama', by: 'Ollama', gives: 'Runs on this computer. Nothing you ask leaves it.', costs: 'Free', words: 'local offline private llama qwen gemma', more: true,

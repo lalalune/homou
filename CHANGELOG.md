@@ -1,13 +1,110 @@
 # What changed
 
-## Unreleased
+## Next
 
-- **Native MCP server (`homou mcp` & `POST /api/mcp`):** zero-dependency JSON-RPC 2.0 MCP support over stdio and Streamable HTTP with 15 domain tools (including `homou_projects_segments`), `homou_request` full-API access, automatic live-server probing for instant UI refresh, live schema/account resources, and `homou connect` client config output — all governed by the same rights, visibility, locks, and approval gates.
-- **Projects and target segments:** organize pipelines, companies, contacts, and opportunities by project and target segment (`active`, `testing`, `paused`, `ignored`) with a sidebar project switcher, a dedicated `/segments` screen, and full REST + MCP support.
-- **Personal API tokens, team sync UI, and approval staging:** create and revoke `hm_live_` tokens and copy ready-to-paste MCP snippets under Settings > API & MCP; configure Cloudflare worker sync (default `https://sync.homou.io`, automatic background push/pull, optional end-to-end encryption) and manage active contact locks under Settings > Team sync.
-- **Contact locks and permanent SHA-256 never-email entries:** short-lived locks under `/api/locks` keep two people or tools from messaging the same contact at once, and permanent (`sticky`) never-email entries can store SHA-256 digests without keeping personal addresses in plain text.
+**Conversations**
+- **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
+
+**Agents, MCP and organization**
+- **Native MCP server (`homou mcp` and `POST /api/mcp`):** zero-dependency JSON-RPC 2.0 MCP support over stdio and Streamable HTTP with 15 domain tools (including `homou_projects_segments`), `homou_request` full-API access, automatic live-server probing for instant UI refresh, live schema/account resources, and `homou connect` client config output.
+- **Projects and target segments:** organize pipelines, companies, contacts, and opportunities by project and target segment (`active`, `testing`, `paused`, `ignored`) with a sidebar project switcher, a `/segments` screen, and REST + MCP support.
+- **Personal API tokens and approval staging:** create and revoke `hm_live_` tokens and copy MCP snippets under Settings > API & MCP. Tokens with "Always ask before sending" cannot send directly, create tokens, or add people to automations.
+- **Contact locks and permanent SHA-256 never-email entries:** lock a contact by hand from the contact profile or conversation (or via `/api/locks`) to stop automations, AI, and other senders until unlocked; planned messages that hit a lock fail with "Failed due to contact lock" and keep the Retry button. Permanent (`sticky`) never-email entries can store SHA-256 digests.
 - **Faster pipeline counts, paged deals, and domain lookup:** `POST /api/opportunities/counts` counts in SQL, `POST /api/opportunities/query` accepts `limit` and `offset`, and `GET /api/companies/existing` matches companies by normalized domain using an index.
 - **Server CSV, live event stream, inbound hooks, and out-of-office fallback:** import and export contacts and companies as CSV from the server, follow `{ topic, ts }` updates on `GET /api/events/stream`, receive webhooks at `POST /api/hooks/:id`, and parse out-of-office return dates even when no AI key is connected.
+
+## 1.3.0
+
+**AI research**
+- **A new step in automations.** Write what to find out and what you want back, and AI searches the web and reads what it finds. Later steps can use it, for example in an email.
+- It needs an AI, and a Perplexity key to search the web. The Perplexity card under AI models has two parts now, AI search and AI chat, each with its own key. A search costs about half a cent, and free sign-up credit works for it.
+- AI chat with Perplexity needs paid API credit. The card says so now when Perplexity refuses a key.
+- **It can also read sites you are signed in to,** such as LinkedIn or Instagram. You sign in yourself, once, in the Homou app. AI only opens pages and scrolls there. It never clicks, types or sends.
+- While your computer is off, people wait at the step. When it is back they go on by themselves, and a bar at the top says so.
+- A step that uses your accounts can only be turned on by an owner.
+
+**Conversations**
+- **Conversations has three tabs:** Unread, which is where it opens, All and Starred. What you star stays in Starred, read or not.
+- **Emails of a campaign show in All as soon as they go out**, also the ones from before this update. Until now you only saw them once somebody replied.
+- **More filters in Conversations:** assigned to, follower, mention, direction of the last message, sent by hand or automated, channel, how the last call ended, tag, mailbox and number.
+- Searching from Unread looks through all conversations.
+- A star button at the top of every conversation.
+
+**Automations**
+- Turn off a step, and the people waiting at it go on to the next one.
+
+**Hosting**
+- Coming home from Vercel no longer leaves a machine running there for some minutes when a request came in at the same moment.
+
+## 1.2.0
+
+**Workspaces**
+- **Several companies in one Homou:** click your company name at the top left to switch, or to add a workspace. Each has its own contacts, team, phone numbers, Google accounts, AI and settings.
+- They share where Homou runs, your Supabase and your address. That works on your computer, at Cloudflare and at Vercel. At Cloudflare several workspaces need the $5 plan.
+- Everybody sees only the workspaces they were added to, with one login for all of them. Add somebody by email, or under Workspaces on their page in Team. Whoever has a login already joins with a link and their usual password.
+- When somebody leaves or is removed, their open work there belongs to nobody again, so somebody else can take it.
+- At Vercel you choose how much memory Homou has, with the number of workspaces each size is good for and about what it costs. Vercel sets the prices.
+
+## 1.1.3
+
+- Looking at an email you sent in Gmail no longer counts as them opening it. Right after a tracked email goes out, Homou replaces your copy in Sent with the same email without the tracking, and Gmail deletes the first one after 30 days in the trash. Emails sent before this update still count.
+
+## 1.1.2
+
+- Screens open again after an update when your CRM runs online. Some stayed on "This screen could not be opened", also after a reload. If you see that, update and press Reload once.
+
+## 1.1.1
+
+- The faces of agents no longer disappear in the dark glass look.
+
+## 1.1.0
+
+**Setup**
+- **The setup asks where your CRM should run:** on this computer, at Cloudflare or at Vercel, with what each one costs. The move starts right after the setup.
+- It asks for your email and does not go on without a real one. You need it to sign in once your CRM runs online.
+- It asks for your website, and AI writes "What do you do?" from it. You can change the text before you go on. No website? Say so and write it yourself.
+- The sound button no longer lies on top of Settings.
+- Home does not ask for Supabase any more when your CRM runs at Cloudflare, which brings its own database.
+
+**You and your business**
+- "Write with AI" is also in Settings, under Your business. Your old text is one click away.
+- Your own logo: add it under Settings, Your business, and it takes the place of ours at the top left.
+- Your own picture under My profile, also when you work alone. It stands with your name at the bottom left of the menu.
+
+**Connections**
+- When your CRM runs at Cloudflare for free, its card shows how much of the day's limit is used and warns you from 80%. Once it is used up, a proper page says at what time it is back, in your own time.
+- OpenAI, Gemini, Grok and the others work when your CRM runs at Cloudflare. Only Claude did.
+- When a connection stops working, a bar at the top of every screen says what is wrong, with one button to the fix. You can hide it until tomorrow, and it comes back if it is still not solved.
+
+**Contacts, companies and opportunities**
+- Change one field on many at once: tick them, press Edit field and give the new value. Undo gives every one its own old value back. Automations only start if you tick it. Without the tick, whoever reaches the goal of one by it, or was waiting there for exactly this, is done there and gets nothing more.
+- Contacts, companies, the table of opportunities and the people of an automation show 50 to a page. The box at the top selects the page and offers all of them. Every stage on the opportunities board shows 50 and adds 50 more as you scroll.
+- Your own fields can be in folders. Settings, Fields has one tab for the fields and one for the folders, every record has a section for each folder that you can close, and menus with fields are grouped the same way.
+- Several conversations can be marked as read or closed at once, also without a team.
+- You can assign contacts, companies, opportunities, tasks, appointments and conversations to yourself, also while you work alone. Lists have an "Assigned to" column and can show everyone's, yours or what nobody has, and several can be assigned at once.
+- What you add is assigned to you by itself: contacts, companies, opportunities, tasks and appointments.
+- An import asks whom to assign the people to, or leaves them unassigned. So does a list of leads for an automation.
+- Every opportunity card shows whose it is at the top right. When only its contact is assigned, it shows that person paler, and a click on an empty face assigns it.
+- Automations, filters, smart lists and dashboards know "Assigned to" while you work alone too, and fields of the type Teammate no longer need a team.
+- "Agreed to texts" only changes when an answer is written down. Saving a contact, also through Ask AI, could set it for somebody who never agreed, and "Message many" then sent them offers.
+
+**Automations and email**
+- Automations can be in folders. They stand at the top of the list: open one, drag an automation onto it, or use "Move to" in its menu.
+- An email that could not be delivered is called "Bounced" everywhere, opens and clicks are "tracked", and people who write back have "replied".
+- Everything else goes on while thousands of people are added to an automation, also when they are shared out to your team or start a few at a time.
+
+**Calendar and booking**
+- Change the color of each calendar right on the Calendar page: open the menu under the month and click the dot next to its name.
+- **The booking calendar on your own website:** "Add to your website" next to the booking link gives you one line to paste.
+
+**Calls, AI and the rest**
+- Calls can ring on your mobile or any other phone: here and there at once, there when nobody answers here, or only there. If you like, only in your hours, also with your computer off.
+- You can say whose a number is, on the page of the number and on the page of a person under Team, also while you work alone.
+- Dictate in Ask AI: click the microphone, talk, and read it before you send it. The app for Windows and Linux needs an API key of OpenAI or Groq for it. In Chrome without one, Google hears what you say and writes it down.
+- Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
+- Find leads, AI Agents and Automations start in the middle of the page while there is nothing in them yet.
+- Files in messages, the previews of your booking page and website chat, and the Supabase SQL open in a small window of the app. When your CRM ran online they used to end with "Sign in to go on".
+- Newer versions of the packages Homou is built from, and three security warnings in them are closed.
 
 ## 1.0.1
 

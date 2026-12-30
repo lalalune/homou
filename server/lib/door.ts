@@ -4,13 +4,14 @@ import { eq } from 'drizzle-orm'
 import { RIGHTS, type Right } from '../../shared/team.ts'
 import { idsIn } from '../db/eyes.ts'
 import { db, hiddenFrom, sessions } from '../db/index.ts'
-import { hasCode, needsCode } from '../services/logins.ts'
+import { bringSession, hasCode, needsCode } from '../services/logins.ts'
 import { alone, eyesOf, firstPerson, memberOf, type Person } from '../services/members.ts'
 import { assertProved } from '../services/logins.ts'
 import { cookie, fingerprint, sessionWorks } from '../services/sign-in.ts'
 import { verifyToken, type ApiTokenView } from '../services/tokens.ts'
-import { isSecure, teamAddress } from './address.ts'
+import { clientIp, isSecure, teamAddress } from './address.ts'
 import { asCrm, runAs } from './bus.ts'
+import { WORKSPACE } from './paths.ts'
 import { lacks, may, ruleFor, under } from './rights.ts'
 
 /**
@@ -19,7 +20,7 @@ import { lacks, may, ruleFor, under } from './rights.ts'
  */
 export type Door = 'home' | 'team'
 /** What the door knows about a request, for the routes: `c.get('visitor')`. Not there while you work alone, and then it is the first person at home. */
-export type Visitor = { person: Person; /** Whom they look at it as. */ as: Person | null; door: Door; /** The row of `sessions`. Null at the computer itself or with a personal API token. */ sessionId: string | null; /** The personal API token used for this request, if any. */ apiToken?: ApiTokenView | null; /** Asked again while something stays open, such as live updates. */ still: () => boolean }
+export type Visitor = { person: Person; /** Whom they look at it as. */ as: Person | null; door: Door; sessionId: string | null; apiToken?: ApiTokenView | null; /** Asked again while something stays open, such as live updates. */ still: () => boolean }
 declare module 'hono' { interface ContextVariableMap { visitor?: Visitor } }
 export const visitorOf = (c: Context): Visitor => c.get('visitor') ?? { person: firstPerson(), as: null, door: 'home', sessionId: null, apiToken: null, still: () => true }
 
@@ -27,12 +28,13 @@ export const visitorOf = (c: Context): Visitor => c.get('visitor') ?? { person: 
 export const doorOf = (c: Context): Door => ((c.env as { door?: Door } | undefined)?.door === 'home' ? 'home' : 'team')
 /** Somebody passes requests on, so whoever sent it does not sit here. */
 const PASSED_ON = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'cf-connecting-ip']
-export const LOOKING_AS = 'crm-as'
+export const LOOKING_AS = `crm-as${WORKSPACE && `-${WORKSPACE}`}`
 
 type Known = { person: Person; sessionId: string | null; apiToken?: ApiTokenView | null }
+const tokenOf = (c: Context) => getCookie(c, cookie('crm', isSecure(c)).name)
 /** Read anew for every request, so whoever was removed is out at the next click. */
 function fromSession(c: Context): Known | null {
-  const token = getCookie(c, cookie('crm', isSecure(c)).name)
+  const token = tokenOf(c)
   if (!token) return null
   return asCrm(() => {
     const id = fingerprint(token), row = db.select().from(sessions).where(eq(sessions.id, id)).get(), now = Date.now()
@@ -56,7 +58,6 @@ function fromApiToken(c: Context): Known | null {
   const verified = verifyToken(raw)
   return verified ? { person: verified.person, sessionId: null, apiToken: verified.token } : null
 }
-/** Whether the request carries a valid session cookie or a valid personal API token. */
 export const hasValidAuth = (c: Context): boolean => !!(fromApiToken(c) || fromSession(c))
 
 /** Only towards somebody with a smaller role, so it can never show more than they see anyway. */
@@ -81,10 +82,18 @@ function tokenAllowsScope(token: ApiTokenView, path: string, reads: boolean): bo
 
 function tokenOutboundBlocked(token: ApiTokenView, method: string, reqPath: string, json: unknown): string | null {
   if (token.outboundMode !== 'always_ask') return null
+  if (method === 'POST' && reqPath === '/api/tokens') return 'This API token cannot create new API tokens.'
   if (method === 'POST' && /^\/api\/ai\/approvals\/[^/]+\/approve$/.test(reqPath)) return 'This API token cannot approve requests. Ask a person to approve it.'
   if (method === 'POST' && reqPath === '/api/contacts/message') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
   if (method === 'POST' && reqPath === '/api/messages' && (json as { channel?: string } | null)?.channel !== 'comment') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
+  if (method === 'POST' && /^\/api\/messages\/[^/]+\/retry$/.test(reqPath)) return 'This API token must ask before sending. Ask a person to retry this message.'
+  if (method === 'PATCH' && /^\/api\/messages\/[^/]+\/scheduled$/.test(reqPath)) return 'This API token must ask before sending. Ask a person to change scheduled messages.'
   if (method === 'POST' && /^\/api\/workflows\/[^/]+\/publish$/.test(reqPath)) return 'This API token must ask before starting an automation. Ask a person to turn it on.'
+  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/people$/.test(reqPath)) return 'This API token must ask before adding people to an automation. Ask a person to add them.'
+  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/(test|test-email)$/.test(reqPath)) return 'This API token must ask before running an automation.'
+  if (method === 'POST' && /^\/api\/workflows\/runs\/[^/]+\/retry$/.test(reqPath)) return 'This API token must ask before retrying an automation.'
+  if (method === 'POST' && reqPath === '/api/ai/action') return 'This API token must ask before running AI actions. Stage a draft under /api/ai/approvals instead.'
+  if (method === 'POST' && /^\/api\/ai\/agents\/[^/]+\/(run|missed)$/.test(reqPath)) return 'This API token must ask before running an AI agent.'
   return null
 }
 
@@ -92,16 +101,18 @@ export const door: MiddlewareHandler = async (c, next) => {
   const way = doorOf(c), free = way === 'home' && !teamAddress()
   if (way === 'home' && PASSED_ON.some(h => c.req.header(h))) return c.text('Forbidden', 403)
   const rawBearer = bearerOf(c)
-  // Just you, at your computer, without a personal API token. Nothing below is looked at.
-  if (free && alone() && !rawBearer) return next()
+  if (free && alone() && !rawBearer) return runAs({ actor: 'me', by: null, alone: true, depth: 0 }, next)
   const rule = ruleFor(c)
   if (!rule) return c.json({ error: 'Not found', code: 'not_found' }, 404)
   if (rule.rights[0] === 'open') return next()
-  // Signed inbound webhooks authenticate via X-Hook-Secret or X-Hub-Signature-256 inside hookRoutes.
   if (c.req.method === 'POST' && c.req.path.startsWith('/api/hooks/') && (c.req.header('x-hook-secret') || c.req.header('x-hub-signature-256'))) return next()
-  const known = rawBearer ? fromApiToken(c) : free ? { person: firstPerson(), sessionId: null } : fromSession(c)
-  if (!known) return c.json({ error: rawBearer ? 'That API token is not valid or has been revoked' : 'Sign in to go on', code: 'signed_out' }, 401)
-  // They came with a link and a new password. Before anything else they set up the six digits, or the password alone would be enough from then on. Valid Bearer tokens bypass interactive TOTP checks.
+  let known: Known | null = rawBearer ? fromApiToken(c) : free ? { person: firstPerson(), sessionId: null } : fromSession(c)
+  if (!known && !rawBearer) {
+    const token = tokenOf(c), at = token ? await bringSession(token, clientIp(c)) : null
+    known = at ? fromSession(c) : null
+    if (!known) return c.json({ error: 'Sign in to go on', code: 'signed_out', ...(at && { data: { at } }) }, 401)
+  }
+  if (!known) return c.json({ error: 'That API token is not valid or has been revoked', code: 'signed_out' }, 401)
   if (!known.apiToken && needsCode() && !hasCode(known.person.id) && !['GET /api/me', 'POST /api/me/code', 'POST /api/me/prove'].includes(`${c.req.method} ${c.req.path}`)) return c.json({ error: 'Set up your six digits first', code: 'no_code' }, 403)
   const { person } = known, get = c.req.method === 'GET' || c.req.method === 'HEAD', reads = get || rule.mark === 'look' || rule.mark === 'asks'
   if (known.apiToken && !tokenAllowsScope(known.apiToken, c.req.path.slice(4), reads)) return c.json({ error: 'This API token does not have permission for this route.', code: 'no_right' }, 403)

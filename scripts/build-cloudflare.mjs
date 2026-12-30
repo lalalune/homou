@@ -15,7 +15,7 @@ const FLAGS = ['nodejs_compat', 'global_fetch_strictly_public']
 const own = name => path.join(HERE, name), ts = file => path.join(ROOT, file)
 /** What a computer has and Cloudflare has not, and what stands in for it. */
 export const PACKAGES = { 'better-sqlite3': 'sqlite.ts', 'node:fs': 'disk.ts', 'node:child_process': 'nothing.ts', '@anthropic-ai/claude-agent-sdk': 'nothing.ts', '@hono/node-server/serve-static': 'nothing.ts', 'node:worker_threads': 'worker-threads.ts', jsdom: 'jsdom.ts', 'node:http': 'http.ts', 'node:https': 'http.ts' }
-export const FILES = { 'server/db/update.ts': 'update.ts', 'server/host/shelf.ts': 'shelf.ts', 'server/lib/backup.ts': 'backup.ts', 'server/lib/ticker.ts': 'ticker.ts' }
+export const FILES = { 'server/db/update.ts': 'update.ts', 'server/host/shelf.ts': 'shelf.ts', 'server/host/usage.ts': 'usage.ts', 'server/lib/backup.ts': 'backup.ts', 'server/lib/ticker.ts': 'ticker.ts' }
 const READER = { 'node:worker_threads': 'reader-port.ts', jsdom: 'jsdom.ts' }
 
 export const swap = (packages, files) => ({ name: 'stand-ins', setup(b) {
@@ -65,7 +65,8 @@ const again = text => {
   return `${names.map((n, i) => `import * as m${i} from ${JSON.stringify(n.startsWith('node:') ? n : `node:${n}`)}`).join('\n')}
 const known = { ${names.map((n, i) => `${JSON.stringify(n)}: m${i}.default ?? m${i}`).join(', ')} }
 const require = name => { if (!(name in known)) throw new Error('There is no ' + name + ' here'); return known[name] }
-export default function program(__place) { const module = { exports: {} }; let exports = module.exports
+const __envOf = given => Object.fromEntries(Object.entries({ ...globalThis.process.env, ...given }).filter(([, value]) => typeof value === 'string'))
+export default function program(__place) { const module = { exports: {} }, process = Object.create(globalThis.process, { env: { value: __envOf(__place.env) } }); let exports = module.exports
 ${text}
 return module.exports }`
 }

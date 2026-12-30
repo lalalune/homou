@@ -11,12 +11,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { CompanyPicker } from '@/features/opportunities/inputs'
 import { SegmentRow } from '@/features/projects/segment-row'
+import { ContactLockRow } from './contact-lock'
 import { AssignedRow, useFollowersRow, useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
 import { phoneText } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useUpdateContact, type ContactPatch } from './data'
-import { CopyButton, DetailField, DetailList, DetailRow, TimezoneRow, useCustomRows } from './detail-fields'
+import { CopyButton, DetailField, DetailList, DetailRow, FieldFolders, TimezoneRow, useCustomRows } from './detail-fields'
 import { TextConsent } from './text-consent'
 
 type Save = (patch: ContactPatch) => void
@@ -130,9 +131,10 @@ export function ContactDetails({ contact: c, draft }: Props) {
         <Pick label="Type" value={c.type} choices={TYPES} onChange={type => save({ type })} />
         {/* Remounts when the custom fields arrive, so the filled ones show. */}
         <DetailList key={custom.length} open={!!draft} rows={[
-          text('jobTitle', 'Job title'), ...custom, text('source', 'Source'), text('website', 'Website', 'url'), text('address1', 'Address'), text('city', 'City'), text('state', 'State'), text('postalCode', 'Postal code'), text('country', 'Country'),
+          text('jobTitle', 'Job title'), ...custom.filter(r => !r.folder), text('source', 'Source'), text('website', 'Website', 'url'), text('address1', 'Address'), text('city', 'City'), text('state', 'State'), text('postalCode', 'Postal code'), text('country', 'Country'),
           { id: 'detail-dateOfBirth', label: 'Birthday', kind: 'date', value: c.dateOfBirth, onSave: v => save({ dateOfBirth: v }) },
         ]} extra={[...(followers.empty ? [{ id: 'followers', value: null, node: followers.empty }] : []), { id: 'timezone', value: c.timezone, node: <TimezoneRow key="timezone" value={c.timezone} onSave={timezone => save({ timezone })} /> }]} />
+        <FieldFolders object="contact" rows={custom} open={!!draft} />
       </div>
       <div className="space-y-1">
         <h3 className="text-xs font-medium text-muted-foreground">Do not contact by</h3>
@@ -140,6 +142,7 @@ export function ContactDetails({ contact: c, draft }: Props) {
           {BLOCKS.map(([k, label]) => { const on = !!(c.dnd.all || c.dnd[k]); return <label key={k} className={cn('flex items-center gap-1.5 text-[13px] capitalize', on && 'text-destructive')}><Switch size="sm" checked={on} onCheckedChange={v => block(k, v)} className="data-[state=checked]:bg-destructive" />{{ sms: 'Text', email: 'Email', call: 'Call' }[k]}<span className="sr-only">: no {label}</span></label> })}
         </div>
         <Pick label="AI replies" value={c.aiMode} choices={AI} onChange={aiMode => save({ aiMode })} />
+        {!draft && <ContactLockRow contactId={c.id} />}
       </div>
     </div>
   )

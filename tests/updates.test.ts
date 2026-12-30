@@ -373,8 +373,31 @@ describe('0006, campaigns and workflows are one thing', () => {
     expect(await there(`select count(*)::int n from crm.workflow_people where id = 'lead-fresh'`)).toEqual([{ n: 0 }])
     expect(await there(`select id, name, status, paused_reason from crm.workflows order by id`)).toEqual([
       { id: 'draft', name: 'Summer outreach', status: 'draft', paused_reason: null }, { id: 'over', name: 'Finished one', status: 'published', paused_reason: null }, { id: 'played', name: 'Only practice', status: 'paused', paused_reason: 'Updated. Look it over and carry on' },
-      { id: 'running', name: 'Agencies', status: 'paused', paused_reason: 'Updated. Look it over and carry on' }, { id: 'stopped', name: 'Too many bounces', status: 'paused', paused_reason: 'Too many emails came back, 5 of 50. Check the addresses before you carry on' },
+      { id: 'running', name: 'Agencies', status: 'paused', paused_reason: 'Updated. Look it over and carry on' }, { id: 'stopped', name: 'Too many bounces', status: 'paused', paused_reason: 'Too many emails bounced, 5 of 50. Check the addresses before you carry on' },
     ])
+  })
+})
+
+describe('0013, folders', () => {
+  it('says bounced where it said that emails came back, and leaves every other text alone', async () => {
+    const { dir, db } = folderAt(JOURNAL[12].when), set = (table: string, column: string, full: string, bare: string) => { const ids = db.prepare(`select id from "${table}" order by rowid`).pluck().all(); [full, bare].forEach((text, i) => db.prepare(`update "${table}" set ${column} = ? where id = ?`).run(text, ids[i])) }
+    set('mailboxes', 'paused_reason', '6 of its last 40 emails came back', 'You paused it when an email came back')
+    set('messages', 'error', 'This email came back. Their mailbox is full.', 'They wrote: This email came back.')
+    set('workflow_runs', 'reason', 'The email came back', 'The email came back late')
+    db.close()
+    const c = await start({}, dir), texts = (table: string, column: string) => c.all(`select ${column} t from "${table}" order by rowid`).map(r => r.t)
+    expect(texts('mailboxes', 'paused_reason')).toEqual(['6 of its last 40 emails bounced', 'You paused it when an email came back'])
+    expect(texts('messages', 'error')).toEqual(['This email bounced. Their mailbox is full.', 'They wrote: This email came back.'])
+    expect(texts('workflow_runs', 'reason')).toEqual(['The email bounced', 'The email came back late'])
+  })
+  it('still knows what was held for Undo when the version before ended in those seconds', async () => {
+    const { dir, db } = folderAt(JOURNAL[12].when), put = db.prepare('insert into settings (key, value, secret, updated_at) values (?, ?, 0, ?)')
+    const moves = { [randomUUID()]: { stageId: 'one', status: 'open', by: null, depth: 0 }, [randomUUID()]: { stageId: 'two', status: 'won', by: 'owner', depth: 0 } }, meetings = { [randomUUID()]: { before: { title: 'Zoë\'s "call"', startAt: 5, withIds: [] }, by: null } }
+    put.run('held_moves', JSON.stringify(moves), 7); put.run('held_appointments', JSON.stringify(meetings), 8)
+    db.close()
+    const c = await start({}, dir), { heldBefore } = await import('../server/lib/undo.ts')
+    expect([heldBefore('held_moves').all(), heldBefore('held_appointments').all()]).toEqual([moves, meetings])
+    expect(c.all(`select key, updated_at from settings where key like 'held%' order by updated_at, key`)).toEqual([...Object.keys(moves).sort().map(id => ({ key: `held_moves:${id}`, updated_at: 7 })), { key: `held_appointments:${Object.keys(meetings)[0]}`, updated_at: 8 }])
   })
 })
 

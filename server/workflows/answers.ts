@@ -85,7 +85,6 @@ function inferYear(month: number, day: number, referenceMs: number, timezone: st
   return month < refM || (month === refM && day < refD) ? refY + 1 : refY
 }
 
-/** Deterministic fallback for extracting an out-of-office return day as YYYY-MM-DD when no AI provider is connected. */
 export function parseOooReturnDate(text: string, referenceMs = Date.now(), timezone = 'UTC'): string | null {
   const body = text.slice(0, 2000).replace(/[’‘]/g, "'")
   const iso = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?(\\d{4})-(\\d{2})-(\\d{2})\\b`, 'i').exec(body)
@@ -167,16 +166,16 @@ function tell(contact: ContactView, w: Workflow, reply: Message, interest: Inter
   const title = NEWS[interest] && `${contact.name} ${NEWS[interest]}`, link = `/conversations/${reply.conversationId}`
   if (!title) return
   const line = takeBack('messages', link)
-  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Answered "${w.name}"`, link, group: 'answers', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
+  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Replied to "${w.name}"`, link, group: 'answers', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
 }
 
-const reading = (contact: ContactView, reply: Message, ours: Message | undefined) => [ours && `The business wrote: ${inline(ours.subject)}. ${inline(ours.body, 1000)}`, `The answer:\n${fence(contact.name, reply.body, 3000)}`].filter(Boolean).join('\n\n')
+const reading = (contact: ContactView, reply: Message, ours: Message | undefined) => [ours && `The business wrote: ${inline(ours.subject)}. ${inline(ours.body, 1000)}`, `The reply:\n${fence(contact.name, reply.body, 3000)}`].filter(Boolean).join('\n\n')
 /** Claude reads the answer when it is connected. Whatever goes wrong there, the label from the rules stays. */
 async function ask<T extends z.ZodType>(contact: ContactView, reply: Message, sendId: string, schema: T, system: string): Promise<z.infer<T> | null> {
   if (!claudeReady()) return null
   const ours = db.select().from(messages).where(eq(messages.id, sendId)).get()
   // On the AI of whoever this automation belongs to.
-  try { return (await runAs({ ...currentActor(), actor: 'workflow', runId: ours?.runId ?? undefined }, () => askJson({ kind: 'workflow', title: 'Read an answer to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) }))).data } catch (err) {
+  try { return (await runAs({ ...currentActor(), actor: 'workflow', runId: ours?.runId ?? undefined }, () => askJson({ kind: 'workflow', title: 'Read a reply to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) }))).data } catch (err) {
     if (!(err instanceof AppError)) console.error('[answer]', err)
     return null
   }
@@ -189,14 +188,14 @@ function stopColleagues(contact: ContactView, practice: boolean) {
   const domain = domainOf(contact.email)
   for (const { p, w, them } of db.select({ p: workflowPeople, w: workflows, them: { id: contacts.id, companyId: contacts.companyId, email: contacts.email } }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
     .where(and(eq(workflows.practice, practice), sql`${contacts.id} <> ${contact.id}`, sql`(${contacts.companyId} = ${contact.companyId} or substr(${contacts.email}, ${-domain.length - 1}) = ${`@${domain}`})`, sql`((${workflowPeople.runId} is null and ${workflowPeople.leftOut} is null) or ${workflowRuns.status} in ('active', 'waiting'))`)).all())
-    if (w.settings.sending?.stopForCompany && sameCompany(contact, them)) endPerson(p, 'stopped', `${contact.name} at the same company answered`)
+    if (w.settings.sending?.stopForCompany && sameCompany(contact, them)) endPerson(p, 'stopped', `${contact.name} at the same company replied`)
 }
 
 type Sent = { sendId: string; workflowId: string | null }
 /** They asked for no more emails in an answer. */
 function leaves(e: CrmEvent, reply: Message) {
   const { sendId, workflowId } = e.data as Sent, p = findPerson(workflowId ?? '', e.contactId)
-  noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` })
+  noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in a reply', ref: `unsubscribe:${reply.id}` })
   if (p) setInterest(p, 'not_interested', reply.id)
 }
 /** All that counts of an answer from somebody who is deleted and did not come back for it. */
@@ -231,7 +230,7 @@ async function replied(e: CrmEvent) {
   // Rules are enough for a welcome email. Only answers to a list are worth asking Claude about.
   if (!sending) return
   const after = current(p)?.interest ?? null
-  const read = await ask(contact, reply, sendId, z.object({ meaning: z.enum([...INTERESTS.filter(i => i !== 'out_of_office'), 'stop', 'unclear']) }), `You sort answers to cold emails. Pick what this answer means:
+  const read = await ask(contact, reply, sendId, z.object({ meaning: z.enum([...INTERESTS.filter(i => i !== 'out_of_office'), 'stop', 'unclear']) }), `You sort replies to cold emails. Pick what this reply means:
 interested: wants to know more or go on. meeting: wants to talk or meet, or gives a time. question: asks something before deciding. later: not now, maybe another time. not_interested: says no. wrong_person: someone else decides this, or they left. stop: clearly asks not to be emailed again. unclear: none of these, such as only "thanks".`)
   // Labelled by hand while Claude was reading.
   if (!read || read.meaning === 'unclear' || (current(p)?.interest ?? null) !== after) return
@@ -267,7 +266,7 @@ function bounced(e: CrmEvent) {
     db.update(contacts).set({ emailStatus: 'invalid' }).where(eq(contacts.email, address)).run()
   }
   // A text or a call later on can still reach them. Their emails are passed over.
-  if (run && (!run.stepId || onlyEmailsAhead(getVersion(run.versionId)!.graph, run.stepId))) endRun(run, 'bounced', detail ?? 'The email came back')
+  if (run && (!run.stepId || onlyEmailsAhead(getVersion(run.versionId)!.graph, run.stepId))) endRun(run, 'bounced', detail ?? 'The email bounced')
   const w = workflowId ? findWorkflow(workflowId) : undefined
   if (w) checkWorkflowBounces(w)
   // After the automation, so that one bad list pauses that and not also every mailbox it used.
@@ -280,7 +279,7 @@ function checkWorkflowBounces(w: Workflow) {
   const since = getSetting<Record<string, number>>(BOUNCES_FROM)?.[w.id] ?? 0
   const n = db.select({ sent: sql<number>`count(*)`, back: sql<number>`count(${emailSends.bouncedAt})` }).from(emailSends).where(and(eq(emailSends.workflowId, w.id), eq(emailSends.practice, w.practice), sql`${emailSends.sentAt} > ${since}`)).get()!
   if (!tooManyBack(n, s.bounceLimit)) return
-  pauseWorkflow(w.id, `${BOUNCES}, ${n.back} of ${n.sent}. Check the addresses before you carry on`, { body: `${n.back} of its ${n.sent} emails came back. More of them would hurt your mailboxes, so check the addresses first.` })
+  pauseWorkflow(w.id, `${BOUNCES}, ${n.back} of ${n.sent}. Check the addresses before you carry on`, { body: `${n.back} of its ${n.sent} emails bounced. More of them would hurt your mailboxes, so check the addresses first.` })
 }
 
 function unsubscribed(e: CrmEvent) {

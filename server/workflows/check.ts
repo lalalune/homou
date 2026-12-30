@@ -1,12 +1,13 @@
 import { eq, inArray, sql } from 'drizzle-orm'
 import { boxesOf, sendsAs, type Check } from '../../shared/campaigns.ts'
 import { accountFields } from '../../shared/fields.ts'
+import type { ModelChoice } from '../../shared/models.ts'
 import { isLink, lookUp, needOfTag, needText, type UseKey } from '../../shared/needs.ts'
 import type { ConditionGroup, ContactView, Workflow, WorkflowGraph, WorkflowStep } from '../../shared/types.ts'
-import type { SendAs } from '../../shared/team.ts'
+import { FIRST_ID, type SendAs } from '../../shared/team.ts'
 import { sells } from '../../shared/widget.ts'
 import { durationMs, eachStep, emailsBefore, emailSteps, findProblems, peopleIn, startsWithEmail, stepDef, threadOf, triggerDef, wordingLetter, wordingsOf, type Problem } from '../../shared/workflows.ts'
-import { whyNot } from '../ai/companies.ts'
+import { target, whyNot } from '../ai/companies.ts'
 import { agents, db } from '../db/index.ts'
 import { companies } from '../db/schema.ts'
 import { getSetting } from '../lib/settings.ts'
@@ -18,7 +19,7 @@ import { contactRecord, contactsById } from '../services/contacts.ts'
 import { buildContext, personRecord } from '../services/context.ts'
 import { brokenTags, isBlank, needsOf, tagsIn, toPlain } from '../services/email-text.ts'
 import { listMailboxes } from '../services/mailboxes.ts'
-import { alone, isHere, memberOf, nameOf } from '../services/members.ts'
+import { acting, alone, isHere, memberOf, nameOf } from '../services/members.ts'
 import { isThere } from '../services/needs.ts'
 import { numberOf } from '../services/phone-numbers.ts'
 import { protection } from '../services/protection.ts'
@@ -103,14 +104,14 @@ function emailProblems(w: Workflow, practice: boolean, bad: (p: Problem) => void
     for (const x of String(step.config.cc ?? '').split(',').map(x => (/<([^<>]+)>/.exec(x)?.[1] ?? x).trim())) if (x && !x.includes('{{') && !isAddress(x)) bad({ stepId, message: `${name}: "${x}" in Cc is not an email address` })
     if (step.config.approve && w.settings.sending && !practice && crowd > 10) bad({ stepId, message: `${name} asks you before each email. For this list that is ${crowd.toLocaleString('en-US')} questions`, fix: { label: 'Switch it off', step: { id: stepId, config: { approve: false } } } })
     const { always, without } = emailsBefore(graph, stepId)
-    if (reply && !always && !startsWithEmail(graph)) note({ stepId, message: `${name} answers the email before it. ${without.length ? `People who come by ${without.map(x => `"${x}"`).join(' or ')} have had none` : 'Some people have had none'}, so they skip it`, fix: { label: 'Start a new email', step: { id: stepId, config: { thread: 'new' } } } })
+    if (reply && !always && !startsWithEmail(graph)) note({ stepId, message: `${name} replies to the email before it. ${without.length ? `People who come by ${without.map(x => `"${x}"`).join(' or ')} have had none` : 'Some people have had none'}, so they skip it`, fix: { label: 'Start a new email', step: { id: stepId, config: { thread: 'new' } } } })
   })
   for (const { step, emailId, what } of asksAbout(graph)) {
     const email = nameOf(emailId), title = `"${stepTitle(step, graph, all)}"`, stepId = step.id
     if (!email || !emailsBefore(graph, stepId).ids.includes(emailId)) { bad({ stepId, message: `${title} asks about an email that ${email ? 'comes later' : 'was deleted'}` }); continue }
     if (what !== 'opened' && what !== 'clicked') continue
     const first = !emailsBefore(graph, emailId).ids.length, isPlain = what === 'opened' && (look.textOnly === 'all' || (first && (look.textOnly === 'first' || protection().firstPlain))), counts = what === 'opened' ? look.trackOpens : look.trackClicks, things = what === 'opened' ? 'opens' : 'clicks'
-    if (!counts || (isPlain && look.textOnly !== 'off')) bad({ stepId, message: `${title} can never be ${step.type === 'if_else' ? 'Yes' : 'true'}, because ${things} of ${email} are not counted`, fix: { label: `Count ${things}`, settings: { email: what === 'opened' ? { trackOpens: true, ...(isPlain && { textOnly: 'off' }) } : { trackClicks: true } } } })
+    if (!counts || (isPlain && look.textOnly !== 'off')) bad({ stepId, message: `${title} can never be ${step.type === 'if_else' ? 'Yes' : 'true'}, because ${things} of ${email} are not tracked`, fix: { label: `Track ${things}`, settings: { email: what === 'opened' ? { trackOpens: true, ...(isPlain && { textOnly: 'off' }) } : { trackClicks: true } } } })
     else if (isPlain) bad({ stepId, message: `${title} can never be ${step.type === 'if_else' ? 'Yes' : 'true'}, because first emails always go out as plain text. That is set under Mailboxes, Protection`, tab: 'mailboxes' })
     if (!practice && !isThere('opens_clicks')) bad({ stepId, tab: 'settings', at: 'tracking', need: 'opens_clicks', message: `${lookUp('opens_clicks')!.title}, and ${title} asks about that` })
     if (step.type !== 'wait_until' && !timeBetween(graph, emailId, stepId)) bad({ stepId, message: `Nobody can have ${what === 'opened' ? 'opened' : 'clicked in'} ${email} yet. Put a wait before ${title}` })
@@ -140,12 +141,22 @@ function linkGaps(w: Workflow, say: (p: Problem) => void) {
   eachTag(w, (step, tags) => { const gaps = tags.map(linkGap), [gap] = gaps; if (gap && gaps.every(g => g) && !said.has(gap.message)) { said.add(gap.message); say({ stepId: step.id, ...gap }) } })
 }
 
+export function borrowsAccounts({ steps }: Pick<WorkflowGraph, 'steps'>): WorkflowStep | undefined {
+  const me = acting(), found: WorkflowStep[] = []
+  if (me && me.role !== 'owner') eachStep(steps, s => { if (s.type === 'ai_research' && !s.disabled && s.config.accounts?.length) found.push(s) })
+  return found[0]
+}
+function cannotLookUp(model: ModelChoice, who: string) {
+  const { spec } = target(model, who) ?? {}
+  return spec && !spec.can.tools ? `${spec.name} can only write and not look anything up. Choose another model` : null
+}
 /** A model that was chosen for a step, or for the agent it starts, and cannot be used any more. */
 function modelGaps(w: Workflow, bad: (p: Problem) => void) {
   const all = emailSteps(w.draft)
   eachStep(w.draft.steps, s => {
     if (s.disabled || !stepDef(s.type)?.ai) return
-    const agent = s.type === 'ai_agent' ? db.select({ name: agents.name, model: agents.model }).from(agents).where(eq(agents.id, s.config.agentId ?? '')).get() : null, why = whyNot(agent ? agent.model : s.config.model, w.memberId ?? undefined)
+    const agent = s.type === 'ai_agent' ? db.select({ name: agents.name, model: agents.model }).from(agents).where(eq(agents.id, s.config.agentId ?? '')).get() : null, looksUp = s.type === 'ai_research', model = agent ? agent.model : s.config.model ?? (looksUp ? 'fast' : undefined), who = w.memberId ?? FIRST_ID
+    const why = whyNot(model, who) ?? (looksUp ? cannotLookUp(model, who) : null)
     if (why) bad({ stepId: s.id, message: `${agent ? agent.name : `"${stepTitle(s, w.draft, all)}"`} cannot work. ${why}`.replace(/\.$/, '') })
   })
 }
@@ -246,6 +257,8 @@ export function checkWorkflow(id: string, practice = false): Check {
   const again = w.practice && !practice, crowd = stillIn(w, again), sending = w.settings.sending, ways = waysOf(draft), look = lookOf(w)
   emailProblems(w, practice, bad, note, crowd.length)
   modelGaps(w, bad)
+  const borrows = borrowsAccounts(draft)
+  if (borrows) bad({ stepId: borrows.id, message: 'Only an owner can turn on an automation that uses signed-in accounts' })
   // With practice mode on nothing really leaves, so what is not connected yet is only worth knowing. Nobody from a list gets an email with a hole in it, though.
   const pretend = getSetting('practice_mode') === true
   if (!practice) { ownBlanks(w, bad); linkGaps(w, pretend && !sending ? note : bad) }
@@ -285,7 +298,7 @@ export function checkWorkflow(id: string, practice = false): Check {
       for (const m of mine) if (m.why) note({ tab: 'mailboxes', message: `${m.email} ${m.why}. ${look.shares || as ? 'Its people wait for it' : `The other ${able.length === 1 ? 'one does' : `${able.length} do`} the work`}` })
       for (const m of boxes.filter(m => mine.some(x => x.id === m.id))) {
         if (m.health === 'bad' && m.healthNote) note({ tab: 'mailboxes', message: `${m.email}: ${m.healthNote}` })
-        if (m.answersLost) note({ tab: 'mailboxes', message: `Answers to ${m.email} go to ${m.replyTo}, which is not connected here. Nobody counts them, and people who answer still get the follow-ups` })
+        if (m.answersLost) note({ tab: 'mailboxes', message: `Replies to ${m.email} go to ${m.replyTo}, which is not connected here. Nobody counts them, and people who reply still get the follow-ups` })
       }
     }
     // New lists take every mailbox there is. Whoever has some just for this rarely wants the everyday one among them.

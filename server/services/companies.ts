@@ -36,7 +36,7 @@ export function queryCompanies(q: CompanyQuery = {}) {
   const whose = sort === 'assignedId' ? new Map(team().map(p => [p.id, p.name])) : null
   for (const r of rows) r.v = whose ? whose.get(r.v) : open ? open.get(r.id) || null : custom ? r.v && JSON.parse(r.v) : r.v || null
   const ids = arrange(rows, q.dir).map(r => r.id), offset = q.offset ?? 0
-  return { total: ids.length, ids, rows: companiesById(ids.slice(offset, offset + (q.limit ?? 100))), cold: q.cold ? 0 : all.length - rows.length }
+  return { total: ids.length, ids, rows: companiesById(ids.slice(offset, offset + (q.limit ?? 50))), cold: q.cold ? 0 : all.length - rows.length }
 }
 /** In the order asked for. */
 function companiesById(ids: string[]) {
@@ -57,7 +57,6 @@ export const normalizeDomain = (url: string | null | undefined): string | null =
   const bare = url?.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#:]/)[0]?.replace(/\.+$/, '') ?? ''
   return bare || null
 }
-/** Companies that may already be this one: the same name or the same website domain. `deleted`: it can be brought back instead of adding it again. */
 export function findExistingCompanies(q: { name?: string; website?: string; domain?: string }): (CompanyView & { deleted?: true })[] {
   const name = q.name?.trim() ? fold(q.name.trim().replace(/\s+/g, ' ')) : null, site = normalizeDomain(q.domain ?? q.website)
   if (!name && !site) return []
@@ -98,13 +97,15 @@ export function createCompany(input: CompanyInput) {
 }
 /** What the timeline tells about, under the names contacts use for the same things. */
 const details = (c: Company) => ({ ...c.custom, name: c.name, website: c.website, phone: c.phone, email: c.email, industry: c.industry, description: c.description, address1: c.address1, city: c.city, state: c.state, postal_code: c.postalCode, country: c.country })
-export function updateCompany(id: string, { assignedId, ...input }: CompanyInput) {
-  const before = getCompany(id)
+export function updateCompany(id: string, input: CompanyInput) { changeCompany(id, input); return getCompany(id) }
+export function changeCompany(id: string, { assignedId, ...input }: CompanyInput) {
+  const before = findCompany(id)
+  if (!before) throw notFound('Company')
   const values = clean(input)
   if (input.custom) values.custom = Object.fromEntries(Object.entries({ ...before.custom, ...input.custom }).filter(([, v]) => v != null && v !== ''))
   if (Object.keys(values).length) db.update(companies).set(values).where(eq(companies.id, id)).run()
   if (assignedId !== undefined) assign({ what: 'companies', ids: [id], to: assignedId ? { kind: 'member', id: assignedId } : { kind: 'nobody' } })
-  const after = getCompany(id)
+  const after = findCompany(id)!
   logChanges({ type: 'company_updated', title: 'Company updated', companyId: id }, details(before), details(after))
   changed('companies', 'contacts', ...(values.name !== undefined && values.name !== before.name ? ['conversations', 'opportunities', 'tasks'] : []), ...(after.projectId !== before.projectId ? ['projects'] : []), ...(after.segmentId !== before.segmentId ? ['segments'] : []))
   return after

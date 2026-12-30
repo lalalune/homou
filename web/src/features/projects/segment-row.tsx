@@ -7,7 +7,6 @@ import { useSegments } from '@/lib/queries'
 
 const NONE = '__none__'
 
-/** Inline Segment selector for company, contact and opportunity detail sheets. Hidden when no segments exist. */
 export function SegmentRow({ value, projectId, onChange }: { value: string | null | undefined; projectId?: string | null; onChange: (segmentId: string | null) => void }) {
   const { data: segments = [] } = useSegments({ projectId: projectId ?? undefined, includeIgnored: true })
   if (!segments.length && !value) return null
@@ -26,7 +25,6 @@ export function SegmentRow({ value, projectId, onChange }: { value: string | nul
   )
 }
 
-/** Compact Segment filter dropdown for list toolbars. Hidden when no segments exist. */
 export function SegmentFilter({ value, projectId, onChange }: { value: string | null; projectId?: string | null; onChange: (segmentId: string | null) => void }) {
   const { data: segments = [] } = useSegments({ projectId: projectId ?? undefined })
   if (!segments.length && !value) return null

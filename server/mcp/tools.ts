@@ -464,8 +464,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'homou_admin',
-    description: 'Inspect health, account, today brief, reports, dashboards, trash, backups, personal API tokens, team, Cloudflare sync, and inbound hooks.',
-    inputSchema: opSchema(['health', 'account', 'today', 'overview', 'connections', 'list_dashboards', 'run_dashboard', 'list_trash', 'restore_trash', 'list_backups', 'create_backup', 'list_tokens', 'create_token', 'revoke_token', 'list_team', 'cf_sync_config', 'cf_sync_set_config', 'cf_sync_status', 'cf_sync_push', 'cf_sync_pull', 'trigger_hook'], {
+    description: 'Inspect health, account, today brief, reports, dashboards, trash, backups, personal API tokens, team, and inbound hooks.',
+    inputSchema: opSchema(['health', 'account', 'today', 'overview', 'connections', 'list_dashboards', 'run_dashboard', 'list_trash', 'restore_trash', 'list_backups', 'create_backup', 'list_tokens', 'create_token', 'revoke_token', 'list_team', 'trigger_hook'], {
       id: { type: 'string' },
       ids: { type: 'array', items: { type: 'string' } },
       range: { type: 'string' },
@@ -488,11 +488,6 @@ export const MCP_TOOLS: McpToolDef[] = [
         case 'create_token': return call({ method: 'POST', path: '/tokens', body: obj(args.data) })
         case 'revoke_token': return call({ method: 'DELETE', path: `/tokens/${enc(reqId(args))}` })
         case 'list_team': return call({ method: 'GET', path: '/team' })
-        case 'cf_sync_config': return call({ method: 'GET', path: '/sync/cloudflare/config' })
-        case 'cf_sync_set_config': return call({ method: 'POST', path: '/sync/cloudflare/config', body: obj(args.data) })
-        case 'cf_sync_status': return call({ method: 'GET', path: '/sync/cloudflare/status' })
-        case 'cf_sync_push': return call({ method: 'POST', path: '/sync/cloudflare/push' })
-        case 'cf_sync_pull': return call({ method: 'POST', path: '/sync/cloudflare/pull' })
         case 'trigger_hook': return call({ method: 'POST', path: `/hooks/${enc(reqId(args))}`, body: obj(args.data) })
         default: throw new Error(`Unknown admin op "${String(args.op)}"`)
       }

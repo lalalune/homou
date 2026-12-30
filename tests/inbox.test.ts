@@ -5,12 +5,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { app } from '../server/app.ts'
 import { conversations, db, files, messages, notifications, settings, sqlite } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
-import { eventsSettled, onEvent, runAs, type CrmEvent } from '../server/lib/bus.ts'
+import { FIRST_ID } from '../shared/team.ts'
+import { eventsSettled, onChanged, onEvent, runAs, type CrmEvent } from '../server/lib/bus.ts'
 import { DATA_DIR, FILES_DIR } from '../server/lib/paths.ts'
 import { forgetLostSecrets, getSetting, removeSetting, setSecret, setSetting } from '../server/lib/settings.ts'
 import { google } from '../server/providers/google.ts'
 import { createContact, getContact, updateContact } from '../server/services/contacts.ts'
 import { countConversations, ensureConversation, getConversation, getMessage, listConversations, listMessages, listScheduled, unreadCount, updateConversation, wakeSnoozed } from '../server/services/conversations.ts'
+import { noteEvent } from '../server/services/email-log.ts'
 import { getFile, readFile, saveFile, sweepFiles } from '../server/services/files.ts'
 import { cancelScheduled, deliver, deliverDue, fillTags, practiceReply, receiveMessage, recoverStuck, retryMessage, saveCall, sendMessage, setDeliveryStatus, updateScheduled } from '../server/services/messages.ts'
 
@@ -222,6 +224,11 @@ describe('a data folder that is not complete', () => {
     expect(await (await req('GET', '/connections')).json()).toMatchObject({ claude: { connected: false } })
     expect(getSetting('ai')).toMatchObject({ paused: true })
     removeSetting('ai')
+    for (const key of ['search_key', 'search_trouble', 'ai_key_perplexity']) broken(key)
+    forgetLostSecrets()
+    expect(alerts()).toContain('Connect Perplexity again')
+    expect([getSetting('search_key'), getSetting('search_trouble')]).toEqual([null, null])
+    removeSetting('ai_companies')
   })
   it('keeps files it does not know for 30 days, and brings them back with their row', () => {
     const removed = path.join(DATA_DIR, 'files-removed'), old = (file: string, days: number) => { const at = new Date(Date.now() - days * 24 * HOUR); fs.utimesSync(file, at, at) }
@@ -320,6 +327,75 @@ describe('inbox views', () => {
     arrives(c.phone!, 'the purple umbrella')
     for (const search of ['purple umb', 'zelda', '(415) 555-7788']) expect(listConversations({ view: 'all', search }).map(x => x.contactId)).toContain(c.id)
     expect(listConversations({ view: 'all', search: 'zzz nobody' })).toEqual([])
+  })
+  const campaign = (contactId: string) => runAs({ actor: 'campaign', depth: 0 }, () => sendMessage({ contactId, channel: 'email', subject: 'News', body: 'Our news' }))
+  const where = (contactId: string) => (['open', 'unread', 'all', 'starred'] as const).filter(view => inView(view, contactId))
+  const counted = () => { const { mail: _, ...counts } = countConversations(); for (const [view, count] of Object.entries(counts)) expect(listConversations({ view: view as any, limit: 1000 })).toHaveLength(count) }
+  it('has a campaign email nobody answered under All, and under Starred once starred', async () => {
+    const c = person()
+    await campaign(c.id)
+    expect(where(c.id)).toEqual(['all'])
+    const row = () => listConversations({ view: 'all' }).find(x => x.contactId === c.id)!
+    expect([row().lastMessageAt, row().lastPreview]).toEqual([row().lastOutboundAt, expect.stringContaining('News')])
+    expect(row().lastMessageAt).toBeGreaterThan(0)
+    const { id } = conv(c.id)
+    updateConversation(id, { unread: 1 })
+    expect(where(c.id)).toEqual(['unread', 'all'])
+    expect(listConversations({ view: 'unread' }).find(x => x.contactId === c.id)!.lastMessageAt).toBe(row().lastOutboundAt)
+    updateConversation(id, { unread: 0, starred: true })
+    expect(where(c.id)).toEqual(['all', 'starred'])
+    expect(listConversations({ view: 'starred' }).find(x => x.contactId === c.id)!.lastMessageAt).toBe(row().lastOutboundAt)
+    counted()
+    updateConversation(id, { status: 'closed' })
+    expect(where(c.id)).toEqual(['all', 'starred'])
+    updateConversation(id, { snoozedUntil: Date.now() + HOUR })
+    expect(where(c.id)).toEqual(['all', 'starred'])
+    counted()
+  })
+  it('says that the last email was opened, by a person and not by a machine, until something newer is said', async () => {
+    const c = person(), first = await campaign(c.id), heard: string[] = []
+    const row = () => listConversations({ view: 'all' }).find(x => x.contactId === c.id)!.lastOpened, opened = () => listMessages({ contactId: c.id }).map(m => m.openedAt ?? null)
+    noteEvent(first.id, { type: 'open', at: 5000, machine: true })
+    expect([row(), opened()]).toEqual([false, [null]])
+    await wait(80)
+    const off = onChanged(topics => { heard.push(...topics) })
+    noteEvent(first.id, { type: 'open', at: 6000 })
+    await wait(80); off()
+    expect([row(), opened()]).toEqual([true, [6000]])
+    expect(heard).toEqual(expect.arrayContaining(['messages', 'conversations']))
+    await campaign(c.id)
+    expect([row(), opened()]).toEqual([false, [6000, null]])
+  })
+  it('moves somebody up in All for an automated email, and not in Unread', async () => {
+    const [a, b] = [person(), person()], order = (view: 'all' | 'unread') => listConversations({ view }).map(x => x.contactId).filter(id => id === a.id || id === b.id)
+    arrives(a.phone!, 'first', { createdAt: Date.now() - 2 * HOUR })
+    arrives(b.phone!, 'second', { createdAt: Date.now() - HOUR })
+    await campaign(a.id)
+    expect([order('all'), order('unread')]).toEqual([[a.id, b.id], [b.id, a.id]])
+  })
+  it('filters by who wrote last, how the last one went out, the last call, who follows and who is named', async () => {
+    const [wrote, byHand, auto, missed, unanswered] = [person(), person(), person(), person(), person()], ids = [wrote, byHand, auto, missed, unanswered].map(c => c.id)
+    const found = (q: Parameters<typeof listConversations>[0]) => listConversations({ view: 'all', limit: 1000, ...q }).map(x => x.contactId).filter(id => ids.includes(id)).sort()
+    const these = (...people: { id: string }[]) => people.map(c => c.id).sort()
+    arrives(wrote.phone!)
+    await text(byHand.id)
+    await text(auto.id)
+    await campaign(auto.id)
+    saveCall({ contactId: missed.id, direction: 'in', providerSid: 'f-1', status: 'completed', startedAt: Date.now() - HOUR })
+    saveCall({ contactId: missed.id, direction: 'in', providerSid: 'f-2', status: 'missed' })
+    saveCall({ contactId: unanswered.id, direction: 'out', providerSid: 'f-3', status: 'no_answer' })
+    expect(found({ direction: 'in' })).toEqual(these(wrote, missed))
+    expect(found({ direction: 'out' })).toEqual(these(byHand, auto, unanswered))
+    expect(found({ outbound: 'hand' })).toEqual(these(byHand))
+    expect(found({ outbound: 'auto' })).toEqual(these(auto))
+    expect(found({ call: 'missed' })).toEqual(these(missed))
+    expect(found({ call: 'no_answer' })).toEqual(these(unanswered))
+    expect([found({ call: 'answered' }), found({ call: 'busy' })]).toEqual([[], []])
+    expect(found({ call: 'nonsense' as never, outbound: 'toString' as never, direction: 'x' as never })).toEqual(these(wrote, byHand, auto, missed, unanswered))
+    sqlite.prepare("insert into contact_followers (contact_id, member_id, why, created_at) values (?, ?, 'hand', ?)").run(byHand.id, FIRST_ID, Date.now())
+    const note = await sendMessage({ contactId: wrote.id, channel: 'comment', body: '@you look' })
+    db.update(messages).set({ mentionIds: [FIRST_ID] }).where(eq(messages.id, note.id)).run()
+    expect([found({ follower: 'me' }), found({ follower: FIRST_ID }), found({ mention: 'me' }), found({ follower: 'me', mention: 'me' })]).toEqual([these(byHand), these(byHand), these(wrote), []])
   })
 })
 

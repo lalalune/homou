@@ -81,7 +81,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
 
       setSetting('team_address', 'https://crm.example.com')
 
-      // Member can read their own contact via homou_contacts.
       const getOwn = await (await mcpHttp({
         jsonrpc: '2.0', id: 10, method: 'tools/call',
         params: { name: 'homou_contacts', arguments: { op: 'get', id: ownContact.id } },
@@ -89,7 +88,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       expect(getOwn.result.isError).toBe(false)
       expect(JSON.parse(getOwn.result.content[0].text).email).toBe('own-mcp@example.com')
 
-      // Member CANNOT read owner's contact via homou_contacts or homou_request (door.ts + eyes.ts enforced!).
       const getHiddenRes = await mcpHttp({
         jsonrpc: '2.0', id: 11, method: 'tools/call',
         params: { name: 'homou_request', arguments: { method: 'GET', path: `/contacts/${ownerContact.id}` } },
@@ -97,14 +95,12 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       expect(getHiddenRes.status).toBe(404)
       expect((await getHiddenRes.json() as { code: string }).code).toBe('not_found')
 
-      // Member CANNOT call owner-only route via homou_admin.
       const cfCfg = await (await mcpHttp({
         jsonrpc: '2.0', id: 12, method: 'tools/call',
         params: { name: 'homou_admin', arguments: { op: 'cf_sync_status' } },
       }, { token: repToken.token })).json() as any
       expect(cfCfg.result.isError).toBe(true)
 
-      // Staging an outbound message via homou_inbox stages a pending approval without sending.
       const staged = await (await mcpHttp({
         jsonrpc: '2.0', id: 13, method: 'tools/call',
         params: { name: 'homou_inbox', arguments: { op: 'stage_send', contactId: ownContact.id, channel: 'email', subject: 'Hello via MCP', body: 'Checking in' } },
@@ -113,7 +109,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       const approval = JSON.parse(staged.result.content[0].text) as { id: string; status: string }
       expect(approval.status).toBe('pending')
 
-      // always_ask token CANNOT self-approve through homou_approvals!
       const selfApprove = await (await mcpHttp({
         jsonrpc: '2.0', id: 14, method: 'tools/call',
         params: { name: 'homou_approvals', arguments: { op: 'approve', id: approval.id } },
@@ -122,7 +117,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       expect(JSON.parse(selfApprove.result.content[0].text).code).toBe('approval_required')
       expect(db.select().from(approvals).where(eq(approvals.id, approval.id)).get()!.status).toBe('pending')
 
-      // Acquire and release contact lock via homou_locks_blocklist.
       const lockRes = await (await mcpHttp({
         jsonrpc: '2.0', id: 15, method: 'tools/call',
         params: { name: 'homou_locks_blocklist', arguments: { op: 'acquire_lock', targetKey: `contact:${ownContact.id}`, ttlSeconds: 60 } },
@@ -130,7 +124,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       expect(lockRes.result.isError).toBe(false)
       expect(JSON.parse(lockRes.result.content[0].text).fencingToken).toBe(1)
 
-      // homou_request escape hatch works for arbitrary routes (e.g., GET /health).
       const healthRes = await (await mcpHttp({
         jsonrpc: '2.0', id: 16, method: 'tools/call',
         params: { name: 'homou_request', arguments: { method: 'GET', path: '/health' } },
@@ -162,7 +155,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
 
     runStdioServer({ call, listRoutes: () => [{ method: 'GET', path: '/api/health' }] }, input, output)
 
-    // Newline-delimited initialize + tools/call
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' })}\n`)
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'homou_admin', arguments: { op: 'health' } } })}\n`)
     await new Promise(resolve => setTimeout(resolve, 60))
@@ -172,7 +164,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     expect(lines[0].result.serverInfo.name).toBe('homou')
     expect(JSON.parse(lines[1].result.content[0].text).ok).toBe(true)
 
-    // Content-Length framed request
     replies.length = 0
     const reqText = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list' })
     input.write(`Content-Length: ${Buffer.byteLength(reqText, 'utf8')}\r\n\r\n${reqText}`)
@@ -181,7 +172,6 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     expect(framed).toContain('Content-Length:')
     expect(framed).toContain('homou://schema/routes')
 
-    // Connect config generator supports all clients.
     const cfg = buildConnectConfig('all', { url: 'http://127.0.0.1:4747', token: 'hm_live_example_token' }) as Record<string, unknown>
     expect(Object.keys(cfg).sort()).toEqual(['antigravity', 'chatgpt', 'claude', 'codex', 'cursor'])
   })

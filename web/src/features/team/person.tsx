@@ -1,30 +1,35 @@
 import { useQuery } from '@tanstack/react-query'
-import { Ellipsis, Eye, Link2, Pause, Play, UserMinus, X } from 'lucide-react'
+import { Ellipsis, Eye, Link2, Pause, Play, Plus, UserMinus, X } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { MY_ACCOUNT } from '@shared/connections'
 import { asRights, changedRights, firstName, itemsText, namedText, rightsOf, ROLES, type Cover } from '@shared/people'
 import { FIRST_ID, type Give, type Has, type Me, type MemberView, type Shares, type TeamSettings } from '@shared/team'
+import { baseOf, type PersonWorkspace } from '@shared/workspaces'
 import { DateTimePicker } from '@/components/app/date-time'
 import { FieldInput } from '@/components/app/field-input'
 import { PeopleShare, PersonAvatar, PersonPicker, sharesAddUp } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
+import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { patchMailbox } from '@/features/mailboxes/data'
 import { usePhoneStatus } from '@/features/settings/phone'
-import { numbersFor, PickNumbers } from '@/features/settings/phone-number'
-import { SECOND_CALL } from '@/features/settings/phone-numbers'
+import { numbersToGive, PickNumbers } from '@/features/settings/phone-number'
+import { SECOND_CALL } from '@/features/settings/who-rings'
+import { theirs, useMyWorkspaces, WorkspaceList } from '@/features/workspaces/list'
+import { workspaceName } from '@/features/workspaces/name'
 import { api, ApiError, showError } from '@/lib/api'
 import { dayLabel, phoneText, plural } from '@/lib/format'
 import { putBack, queryClient, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { seeAs } from './door'
 import { HoursField, hoursText } from './hours'
-import { RightsSelect, RoleSelect, SameAs, SeesSelect } from './may'
+import { RightsSelect, RoleSelect, SameAs, SeesSelect, StandingFields, START } from './may'
 import { canSeeAs } from './menu'
 
 const PEOPLE = ['team', 'people']
@@ -68,10 +73,14 @@ function Own({ label, kind = 'text', value, note, onSave }: { label: string; kin
   return <Row label={label} htmlFor={id} note={note}><FieldInput id={id} kind={kind} value={value} placeholder="Add" onChange={v => onSave(v?.trim() || null)} className={BARE} /></Row>
 }
 /** Their numbers. */
-function Numbers({ p, change }: { p: MemberView; change: boolean }) {
-  const { data } = usePhoneStatus()
-  if (!change || !data || !numbersFor(p.id, data).length) return p.numbers.length ? <Said>{p.numbers.map(phoneText).join(', ')}</Said> : <Said quiet>Uses everybody's.{data && <> <Link to="/settings/phone" className="text-foreground underline-offset-4 hover:underline">Phone numbers</Link></>}</Said>
-  return <PickNumbers id={p.id} status={data} className={BARE} />
+function Numbers({ me, p, change }: { me: Me; p: MemberView; change: boolean }) {
+  const { data } = usePhoneStatus(), pick = change && data && numbersToGive(data).length > 0
+  return (
+    <Row label="Assigned number" note={pick && !p.numbers.length ? `Until ${p.id === me.id ? 'you have' : `${firstName(p.name)} has`} one, calls and texts go out from a number that is everybody's.` : undefined}>
+      {pick ? <PickNumbers id={p.id} status={data} className={BARE} /> : p.numbers.length ? <Said>{p.numbers.map(phoneText).join(', ')}</Said>
+        : <Said quiet>{!change || !data ? "Uses everybody's" : <>There is no phone number yet. {me.role === 'owner' ? <Link to="/settings/phone" className="text-foreground underline underline-offset-4">Get one</Link> : 'An owner can get one.'}</>}</Said>}
+    </Row>
+  )
 }
 
 /** Everything about one teammate, on one page. */
@@ -86,32 +95,34 @@ export function PersonSheet({ me, p, settings, onClose, ...makes }: Makes & { me
 }
 function Inside({ me, p, settings, onClose, ...makes }: Makes & { me: Me; p: MemberView; settings: TeamSettings | undefined; onClose: () => void }) {
   const first = firstName(p.name), boss = p.role !== 'member', change = mayChange(me, p), self = p.id === me.id, fixed = !change || self || p.id === FIRST_ID, here = p.status !== 'left' && p.status !== 'leaving', edit = change && here, [more, setMore] = useState(false)
-  const boxes = useMailboxes().data, theirs = boxes?.filter(b => p.mailboxes.includes(b.id)), main = boxes?.find(b => b.main), { data: has } = useQuery({ queryKey: ['team', 'has', p.id], queryFn: () => api.get<Has>(`/team/${p.id}/has`), retry: false, enabled: here })
+  const boxes = useMailboxes().data, own = boxes?.filter(b => p.mailboxes.includes(b.id)), main = boxes?.find(b => b.main), { data: has } = useQuery({ queryKey: ['team', 'has', p.id], queryFn: () => api.get<Has>(`/team/${p.id}/has`), retry: false, enabled: here })
   const save = (patch: Parameters<typeof savePerson>[1]) => void savePerson(p.id, patch), away = (p.awayUntil ?? 0) > Date.now()
   const things = has && itemsText(has)
   return (
     <>
-      <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center border-b bg-background pr-3 pl-4"><SheetTitle className="text-[15px]">Teammate</SheetTitle><SheetDescription className="sr-only">Everything about {p.name}</SheetDescription><div className="ml-auto flex text-muted-foreground">{here && <PersonMore me={me} p={p} online={!!settings?.online} {...makes} />}<Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}><X /></Button></div></div>
+      <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center border-b bg-background pr-3 pl-4"><SheetTitle className="text-[15px]">{self ? 'You' : 'Teammate'}</SheetTitle><SheetDescription className="sr-only">Everything about {p.name}</SheetDescription><div className="ml-auto flex text-muted-foreground">{here && <PersonMore me={me} p={p} online={!!settings?.online} {...makes} />}<Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}><X /></Button></div></div>
       <div className="flex items-center gap-3 p-4 pb-3"><PersonAvatar id={p.id} className="size-11 text-base" /><div className="min-w-0 flex-1">{edit ? <><label htmlFor="teammate" className="sr-only">Name</label><FieldInput id="teammate" kind="text" value={p.name} onChange={v => { if (v?.trim()) save({ name: v.trim() }) }} className={cn(BARE, '-mx-2 text-[15px] font-semibold md:text-[15px]')} /></> : <><p className="truncate text-[15px] font-semibold">{p.name}</p><p className="truncate text-[13px] text-muted-foreground tabular-nums">{[p.title, p.email, p.phone && phoneText(p.phone)].filter(Boolean).join(' · ')}</p></>}</div></div>
       <Joined p={p} first={first} show={change && !self && p.id !== FIRST_ID} {...makes} />
       {here && !self && <Away p={p} first={first} save={save} />}
+      {self && <p className="px-4 pb-3 text-[13px] text-muted-foreground">Your signature, picture and notices are under <Link to="/settings/profile" className="text-foreground underline underline-offset-4">My profile</Link>.</p>}
       {edit && <div className="space-y-0.5 px-4 pb-4">
         <Own label="Title" value={p.title} onSave={title => save({ title })} />
         {p.id === FIRST_ID && !self ? <Row label="Email" note={`Only ${first} changes it.`}><Said>{p.email ?? 'None'}</Said></Row> : <Own label="Email" kind="email" value={p.email} note={p.joinedAt ? `${first} signs in with it.` : undefined} onSave={email => save({ email })} />}
         <Own label="Phone" kind="phone" value={p.phone && phoneText(p.phone)} onSave={phone => save({ phone })} />
       </div>}
-      <div className={cn('space-y-0.5 px-4 pb-4', edit && 'border-t pt-4')}>
+      {!me.alone && <div className={cn('space-y-0.5 px-4 pb-4', edit && 'border-t pt-4')}>
         <Row label="Role" note={boss ? 'Always sees everything and may do everything.' : undefined}>{fixed || (me.role !== 'owner') ? <Said>{ROLES[p.role]}</Said> : <RoleSelect me={me} value={p.role} onChange={role => save({ role })} className={BARE} />}</Row>
         {!boss && <Row label="Sees">{<SeesSelect value={p.sees} onChange={sees => save({ sees })} className={BARE} />}</Row>}
         {!boss && <Row label="Can"><div className="flex flex-wrap items-center"><RightsSelect value={rightsOf(p)} onChange={list => save({ rights: changedRights(p, list) })} className={cn(BARE, 'w-auto min-w-48 flex-1')} /><SameAs without={p.id} onPick={like => save({ sees: like.sees, rights: asRights(like.rights) })} /></div></Row>}
-      </div>
+      </div>}
+      {here && <Workspaces p={p} {...makes} />}
       <div className="space-y-0.5 border-t p-4">
-        <Row label="Number"><Numbers p={p} change={edit} /></Row>
+        <Numbers me={me} p={p} change={edit && me.role !== 'member'} />
         <Row label="Mailbox" note={!p.mailboxes.length && here ? <>{self ? <Link to={MY_ACCOUNT} className="text-foreground underline-offset-4 hover:underline">Connect yours</Link> : `${first} connects one under My profile.`}{main && !main.othersSend && (main.memberId === me.id || main.memberId === null) && !self && <> <button type="button" className="rounded-sm text-left text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50" onClick={() => void patchMailbox(main.id, { othersSend: true })}>Let teammates use {main.email}</button></>}</> : undefined}>
-          {p.mailboxes.length ? <Said>{theirs?.map(b => b.email).join(', ') || plural(p.mailboxes.length, 'mailbox', 'mailboxes')}</Said> : <Said quiet>{main?.othersSend ? `Uses ${main.email}` : 'None yet'}</Said>}
+          {p.mailboxes.length ? <Said>{own?.map(b => b.email).join(', ') || plural(p.mailboxes.length, 'mailbox', 'mailboxes')}</Said> : <Said quiet>{main?.othersSend ? `Uses ${main.email}` : 'None yet'}</Said>}
         </Row>
       </div>
-      {me.role === 'owner' && here && p.phone && p.rights.calls && (
+      {!me.alone && me.role === 'owner' && here && p.phone && p.rights.calls && (
         <div className="border-t p-4">
           <Row label="Own phone" htmlFor="own-phone" note={`Calls for ${self ? 'you' : first} ring ${phoneText(p.phone)} as well, also while the CRM is closed. ${self ? 'You press' : `${first} presses`} 1 there to take one. ${SECOND_CALL}`}><div className="px-2 py-1.5"><Switch id="own-phone" checked={p.ringPhone} onCheckedChange={ringPhone => save({ ringPhone })} /></div></Row>
         </div>
@@ -127,6 +138,38 @@ function Inside({ me, p, settings, onClose, ...makes }: Makes & { me: Me; p: Mem
         </div>
       )}
     </>
+  )
+}
+export const useWorkspacesOf = (id: string) => useQuery({ queryKey: ['team', 'workspaces', id], queryFn: () => api.get<PersonWorkspace[]>(`/team/${id}/workspaces`), retry: false }).data
+const keyOf = (w: PersonWorkspace) => `${baseOf(w.id)}/`
+function Workspaces({ p, onLink }: Pick<Makes, 'onLink'> & { p: MemberView }) {
+  const list = useWorkspacesOf(p.id), mine = useMyWorkspaces(), [picked, setPicked] = useState<string | null>(null), [standing, setStanding] = useState(START), [busy, setBusy] = useState(false)
+  const there = theirs(list), free = list?.filter(w => w.mayAdd) ?? [], to = picked === null ? undefined : free.find(w => keyOf(w) === picked) ?? free[0]
+  if (there.length < 2 && !free.length) return null
+  const pick = (key: string) => { setPicked(key); setStanding(START) }
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!to || busy) return
+    setBusy(true)
+    try {
+      const { workspaces, link } = await api.post<{ workspaces: PersonWorkspace[]; link: string | null }>(`/team/${p.id}/workspaces`, { workspace: to.id, role: standing.role, sees: standing.sees, ...(standing.role === 'member' && { rights: asRights(standing.rights) }) })
+      queryClient.setQueryData(['team', 'workspaces', p.id], workspaces)
+      setPicked(null)
+      if (link) onLink(p, link); else toast(`${firstName(p.name)} is in ${workspaceName(to.name)} now`)
+    } catch (err) { showError(err) }
+    setBusy(false)
+  }
+  return (
+    <div className="space-y-2 border-t p-4">
+      <Row label="Workspaces"><WorkspaceList list={there} /></Row>
+      {to ? (
+        <form onSubmit={add} className="space-y-3 rounded-lg border p-3">
+          <div><p className="mb-1.5 text-[13px] font-medium">Workspace</p><Select value={keyOf(to)} onValueChange={pick}><SelectTrigger aria-label="Workspace" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{free.map(w => <SelectItem key={w.id} value={keyOf(w)}>{workspaceName(w.name)}</SelectItem>)}</SelectContent></Select></div>
+          <StandingFields me={{ role: mine?.find(w => w.id === to.id)?.role ?? 'member' }} value={standing} onChange={setStanding} />
+          <Button type="submit" size="sm" disabled={busy}>{busy && <Spinner />}Add {firstName(p.name)}</Button>
+        </form>
+      ) : free.length > 0 && <Button variant="ghost" size="sm" className="-ml-3 text-muted-foreground" onClick={() => pick(keyOf(free[0]))}><Plus />Add to a workspace</Button>}
+    </div>
   )
 }
 function AiCap({ value, onSave }: { value: number | null; onSave: (usd: number | null) => void }) {

@@ -212,9 +212,9 @@ describe('what somebody adds', () => {
     // It would lead nowhere if she did not see who it is about.
     expect((await ask(KIM, 'GET', `/contacts/${SETS.sam.contact}`)).status).toBe(200)
   })
-  it('a deal goes to whoever has the contact, else to whoever adds it', async () => {
+  it('a deal goes to whoever adds it, also when somebody else has the contact', async () => {
     const deal = async (contactId: string | undefined, name = 'Deal') => (await ok(ask(ADA, 'POST', '/opportunities', { name, contactId, stageId: SHARED.stage }))).assignedId
-    expect([await deal(SETS.kim.contact), await deal(SETS.nobody.contact), await deal(undefined)]).toEqual([KIM, ADA, ADA])
+    expect([await deal(SETS.kim.contact), await deal(SETS.nobody.contact), await deal(undefined)]).toEqual([ADA, ADA, ADA])
   })
   it('by an automation it is for whoever has the contact, and nobody else', () => {
     const { createTask } = tasksOf, made = (contactId: string) => runAs({ actor: 'workflow', by: ADA, depth: 1 }, () => createTask({ title: 'x', contactId })).assignedId
@@ -392,6 +392,11 @@ describe('importing', () => {
     changeKim({ rights: { import: true, give: false } })
     expect((await ask(KIM, 'POST', '/contacts/import', { rows: rows(1), to: { kind: 'member', id: SAM } })).status).toBe(403)
     expect((await ask(KIM, 'POST', '/contacts/import', { rows: rows(1), to: { kind: 'member', id: KIM } })).status).toBe(200)
+  })
+  it('into an automation too, whoever else they see', async () => {
+    changeKim({ sees: 'all', rights: { import: true, give: false, bulk: true } })
+    const into = async (to: object) => (await ask(KIM, 'POST', `/workflows/${SHARED.workflow}/people`, { rows: rows(1), to })).status
+    expect([await into({ kind: 'member', id: SAM }), await into({ kind: 'nobody' }), await into({ kind: 'member', id: KIM })]).toEqual([403, 403, 200])
   })
 })
 

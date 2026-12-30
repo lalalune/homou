@@ -35,7 +35,7 @@ export function makeHttpCaller(baseUrl: string, token?: string): ApiCaller {
     const res = await fetch(url, { method, headers: h, body: rawBody })
     const text = await res.text()
     let data: unknown = text
-    try { data = text ? JSON.parse(text) : {} } catch { /* non-JSON body such as CSV */ }
+    try { data = text ? JSON.parse(text) : {} } catch { }
     return { ok: res.ok, status: res.status, data, text }
   }
 }
@@ -56,14 +56,13 @@ export async function makeInProcessRuntime(token?: string): Promise<McpRuntime> 
     const res = await app.request(`http://localhost:${process.env.CRM_PORT ?? 4747}/api${path}${qs ? `?${qs}` : ''}`, { method, headers: h, body: rawBody }, { door: 'home' })
     const text = await res.text()
     let data: unknown = text
-    try { data = text ? JSON.parse(text) : {} } catch { /* non-JSON body */ }
+    try { data = text ? JSON.parse(text) : {} } catch { }
     return { ok: res.ok, status: res.status, data, text }
   }
   const listRoutes = () => [...new Map(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/')).map(r => [`${r.method} ${r.path}`, { method: r.method, path: r.path }])).values()]
   return { call, listRoutes }
 }
 
-/** Checks whether a live Homou server is responding at `baseUrl/api/health` within `timeoutMs`. */
 export async function probeLiveServer(baseUrl: string, timeoutMs = 350): Promise<boolean> {
   try {
     const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/health`, {
@@ -78,12 +77,6 @@ export async function probeLiveServer(baseUrl: string, timeoutMs = 350): Promise
   }
 }
 
-/**
- * Picks the runtime for stdio MCP:
- * - `--in-process` or `CRM_MCP_IN_PROCESS=1`: runs in-process.
- * - Explicit `--url` or `CRM_URL`: talks to that server over HTTP.
- * - Otherwise: probes the local server (350ms) so mutations fire live UI SSE updates; falls back to in-process if none is running.
- */
 export async function resolveMcpRuntime(opts: {
   url?: string
   explicitUrl?: boolean
@@ -106,7 +99,6 @@ export async function resolveMcpRuntime(opts: {
   return { mode: 'in-process', runtime: await makeInProcessRuntime(opts.token) }
 }
 
-/** Runs the JSON-RPC 2.0 MCP server over Node stdio (supports both newline JSON and Content-Length framing). */
 export function runStdioServer(runtime: McpRuntime, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout) {
   let buf = Buffer.alloc(0)
   let useContentLength = false

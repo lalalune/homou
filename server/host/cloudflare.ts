@@ -5,12 +5,8 @@ import { pathToFileURL } from 'node:url'
 import { AppError } from '../lib/errors.ts'
 import { ROOT } from '../lib/paths.ts'
 import { cloudflare as ask, CloudflareError, orNull, subdomain, TOKEN_URL } from '../providers/cloud-setup.ts'
+import { whenFree } from '../../shared/host.ts'
 import type { Domain, Host, Made, Plan } from './types.ts'
-
-/**
- * The CRM as one object at Cloudflare, with its database and its files inside (host/cloudflare/worker.ts). This side puts it there: one program, its screens, and nothing
- * else. No database to make, no storage to order, no card to give. The booking page (providers/cloud-setup.ts) is another program in the same account.
- */
 
 /** On everything this makes. Nothing without it is touched. */
 const TAG = 'homou-crm'
@@ -86,7 +82,7 @@ async function send(plan: Plan, name: string, isNew: boolean, more: Record<strin
     main_module: main, compatibility_date: compatible, compatibility_flags: flags,
     bindings: [
       { type: 'durable_object_namespace', name: 'CRM', class_name: 'Crm' }, { type: 'durable_object_namespace', name: 'READER', class_name: 'Reader' },
-      { type: 'plain_text', name: 'CRM_HOST', text: 'cloudflare' }, { type: 'plain_text', name: 'CRM_DOORS', text: 'team' }, { type: 'plain_text', name: 'CRM_CLIENT_IP', text: 'x-homou-from' }, { type: 'plain_text', name: 'CRM_MAX_FILE_MB', text: '40' },
+      { type: 'plain_text', name: 'CRM_HOST', text: 'cloudflare' }, { type: 'plain_text', name: 'CRM_DOORS', text: 'team' }, { type: 'plain_text', name: 'CRM_CLIENT_IP', text: 'x-homou-from' }, { type: 'plain_text', name: 'CRM_MAX_FILE_MB', text: '40' }, { type: 'plain_text', name: 'CRM_PLAN', text: more.limits ? 'paid' : 'free' },
       { type: 'secret_text', name: 'CRM_HOST_KEY', text: plan.hostKey }, { type: 'secret_text', name: 'CRM_MASTER_KEY', text: plan.masterKey },
     ],
     // Only the first time. Said again, it is refused, because these are there already with everything in them.
@@ -144,13 +140,13 @@ export const cloudflare: Host = {
     key: 'cloudflare', name: 'Cloudflare', price: 'Free for a small company, $5 a month above that',
     mark: 'Recommended',
     // Measured on 25 December 2026 with the runtime's own count, see docs/SERVICES.md. The limits and the price are from Cloudflare's pages of that day.
-    facts: [
+    get facts() { return [
       'Free for about three people with 2,000 contacts and 3,000 messages. Whether yours fits is checked before anything moves.',
-      'The free plan has daily limits. When one is used up, your CRM stops until midnight UTC. On the plan for $5 a month it does not.',
+      `The free plan has daily limits, and a new day starts ${whenFree().replace('tomorrow ', '')}. When one is used up, your CRM stops until then. On the plan for $5 a month it does not.`,
       'Everything is in your own Cloudflare account. Whoever can open it can read it.',
       'For a business, Cloudflare advises a domain of your own. You can add one afterwards.',
       'Files can be up to 40 MB there.',
-    ],
+    ] },
     tokenUrl: TOKEN_URL,
     tokenSteps: ['Sign in at Cloudflare, or make a free account there', 'Everything on the page is filled in already. Press "Continue to summary", then "Create Token"', 'Copy the token and paste it here'],
     tokenHint: 'cfut_…',
@@ -199,7 +195,7 @@ export const cloudflare: Host = {
     // So it also comes back by itself when nobody opens it (worker.ts). An account may have a few of these at most, and without one it still runs.
     await ask(token, 'PUT', `${workers(account)}/scripts/${parts.worker}/schedules`, [{ cron: '*/15 * * * *' }]).catch(err => { if (!(err instanceof CloudflareError) || err.kind !== 'refused') throw err })
     // Asked while nothing has moved yet, so it can still stay where it is.
-    const why = paid || parts.moved ? null : await tooMuchForFree()
+    const why = paid ? null : (plan.workspaces ?? 1) > 1 ? `The free plan has room for one workspace, and you have ${plan.workspaces}.` : parts.moved ? null : await tooMuchForFree()
     if (why) throw new AppError(`${why} Choose the plan "Workers Paid" at Cloudflare, which is $5 a month, then try again. Until then everything stays as it is.`, { status: 409, code: 'free_plan' })
     parts.moved = 'yes'
     keep(parts)

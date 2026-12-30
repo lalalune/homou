@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, ChevronDown, Download, Ellipsis, FileText, Forward, Globe, Lock, Mail, MessageSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Pencil, Reply, ReplyAll, Send, Sparkles, Trash2, Voicemail, Zap, type LucideIcon } from 'lucide-react'
+import { AlertCircle, ChevronDown, Download, Ellipsis, FileText, Forward, Globe, Lock, Mail, MailOpen, MessageSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Pencil, Reply, ReplyAll, Send, Sparkles, Trash2, Voicemail, Zap, type LucideIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link } from 'react-router'
 import TextareaAutosize from 'react-textarea-autosize'
@@ -22,6 +22,7 @@ import { ResultMenu } from '@/features/phone/results'
 import { MayLink, useMay, useMine } from '@/features/records/assign'
 import { api } from '@/lib/api'
 import { dateTime, duration, fileSize, phoneText, timeLabel } from '@/lib/format'
+import { at } from '@/lib/place'
 import { useMailboxes, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { focusComposer } from './composer'
@@ -62,7 +63,7 @@ function Meta({ message: m, icon: Icon, label, address }: { message: MessageView
   return (
     <div className={cn("flex flex-wrap items-center gap-x-1.5 px-1 text-xs text-muted-foreground tabular-nums [&>*+*]:before:mr-1.5 [&>*+*]:before:content-['·']", m.direction === 'out' && 'justify-end')}>
       {writer && <span>{writer}</span>}
-      <span className="flex items-center gap-1"><Icon className="size-3" />{label}</span>
+      <span className="flex items-center gap-1"><Icon className={cn('size-3', m.openedAt && 'text-brand')} />{label}</span>
       {address && <span>{address}</span>}
       <time dateTime={new Date(m.createdAt).toISOString()} title={dateTime(m.createdAt)}>{timeLabel(m.createdAt)}</time>
       <Delivery message={m} />
@@ -79,8 +80,8 @@ function Files({ files }: { files: FileRow[] }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {files.map(f => kindOf(f) === 'image' && !broken.includes(f.id)
-        ? <a key={f.id} href={`/api/files/${f.id}/content`} target="_blank" rel="noopener" title={f.name}><img src={`/api/files/${f.id}/content`} alt={f.name} className="max-h-60 max-w-full rounded-lg border object-contain" onError={() => setBroken(b => [...b, f.id])} /></a>
-        : <a key={f.id} href={`/api/files/${f.id}/content?download=1`} className="flex max-w-64 items-center gap-2 rounded-md border bg-background px-2.5 py-1.5 text-[13px] hover:bg-accent"><FileText className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0"><span className="block truncate">{f.name}</span><span className="block text-xs text-muted-foreground">{fileSize(f.size)}</span></span><Download className="size-3.5 shrink-0 text-muted-foreground" /></a>)}
+        ? <a key={f.id} href={at(`/api/files/${f.id}/content`)} target="_blank" rel="noopener" title={f.name}><img src={at(`/api/files/${f.id}/content`)} alt={f.name} className="max-h-60 max-w-full rounded-lg border object-contain" onError={() => setBroken(b => [...b, f.id])} /></a>
+        : <a key={f.id} href={at(`/api/files/${f.id}/content?download=1`)} className="flex max-w-64 items-center gap-2 rounded-md border bg-background px-2.5 py-1.5 text-[13px] hover:bg-accent"><FileText className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0"><span className="block truncate">{f.name}</span><span className="block text-xs text-muted-foreground">{fileSize(f.size)}</span></span><Download className="size-3.5 shrink-0 text-muted-foreground" /></a>)}
     </div>
   )
 }
@@ -140,14 +141,14 @@ function TextBubble({ message: m, contact, first, last }: Props) {
 function EmailCard({ message: m, contact, onToggle }: Props & { onToggle: (opened?: HTMLElement) => void }) {
   const [open, setOpen] = useState(false)
   const my = useMyAddress(), mine = my.of(m), you = useWriter()(m) ?? 'You'
-  const out = m.direction === 'out', who = m.writer?.name ?? contact.name
+  const out = m.direction === 'out', who = m.writer?.name ?? contact.name, Envelope = m.openedAt ? MailOpen : Mail
   const reply = (mode: ReplyRef['mode']) => { const { files } = getDraft(contact.id); patchDraft(contact.id, { channel: 'email', files: mode === 'forward' ? [...files, ...m.files.filter(f => !files.some(x => x.id === f.id))] : files, reply: { id: m.id, mode }, from: undefined, to: undefined, cc: undefined, bcc: undefined, subject: undefined }); if (mode !== 'forward') focusComposer() }
   const people = [['From', out ? (m.fromAddress?.includes('@') ? m.fromAddress : you) : m.writer && who === m.fromAddress ? who : `${who} <${m.fromAddress ?? contact.email ?? ''}>`], ['To', m.toAddress ?? (out ? contact.email : mine)], ['Cc', m.cc], ['Bcc', m.bcc]].filter(([, v]) => v)
   return (
     <div className={cn('flex flex-col gap-1', out ? 'items-end' : 'items-start')}>
       <article className={cn('w-full overflow-hidden rounded-xl border bg-card', open ? 'max-w-3xl' : 'max-w-[34rem]', m.status === 'sending' && 'opacity-60')}>
         <button type="button" aria-expanded={open} className="block w-full px-4 py-3 text-left outline-none hover:bg-accent/50 focus-visible:bg-accent" onClick={e => { onToggle(open ? undefined : e.currentTarget.parentElement!); setOpen(!open) }}>
-          <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Mail className="size-3.5 shrink-0" /><span className="truncate">{out ? m.writer ? `${you} to ${who}` : wentElsewhere(m, contact) ? `${you} to ${m.toAddress}` : you : who}</span>{m.files.length > 0 && !open && <span className="shrink-0 text-xs">{m.files.length === 1 ? '1 file' : `${m.files.length} files`}</span>}<ChevronDown className={cn('ml-auto size-3.5 shrink-0 transition-transform', open && 'rotate-180')} /></span>
+          <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><span className={cn('shrink-0', m.openedAt && 'text-brand')} title={m.openedAt ? `Opened ${dateTime(m.openedAt).replace(/^To/, 'to')}` : undefined}><Envelope className="size-3.5" />{m.openedAt && <span className="sr-only">Opened</span>}</span><span className="truncate">{out ? m.writer ? `${you} to ${who}` : wentElsewhere(m, contact) ? `${you} to ${m.toAddress}` : you : who}</span>{m.files.length > 0 && !open && <span className="shrink-0 text-xs">{m.files.length === 1 ? '1 file' : `${m.files.length} files`}</span>}<ChevronDown className={cn('ml-auto size-3.5 shrink-0 transition-transform', open && 'rotate-180')} /></span>
           <span className="mt-0.5 block font-medium wrap-anywhere">{m.subject || '(no subject)'}</span>
           {!open && <span className="mt-0.5 line-clamp-2 text-muted-foreground wrap-anywhere">{splitText(m.body).own ?? m.body}</span>}
         </button>
@@ -165,7 +166,7 @@ function EmailCard({ message: m, contact, onToggle }: Props & { onToggle: (opene
         )}
       </article>
       <Failure message={m} />
-      <Meta message={m} icon={Mail} label="Email" address={my.several && m.provider === 'gmail' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
+      <Meta message={m} icon={Envelope} label="Email" address={my.several && m.provider === 'gmail' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
     </div>
   )
 }

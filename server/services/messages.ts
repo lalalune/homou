@@ -27,7 +27,7 @@ import { answeredBy, forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrig
 import { attachFile, getFile, onItsWay, updateFile } from './files.ts'
 import { alone, eyesOf, isAdmin, memberOf, newContacts, noRight, who, standIns } from './members.ts'
 import { BLOCKED, isStickyBlocked, neverEmail } from './never-email.ts'
-import { assertNotLockedByOther } from './locks.ts'
+import { assertNotLocked, assertNotLockedByOther, CONTACT_LOCK_ERROR } from './locks.ts'
 import { agentNumbers, numberFor } from './phone-numbers.ts'
 import { assertCarriersTake, confirmFirst } from './registration.ts'
 import { speakerFor, writing } from './speaker.ts'
@@ -68,7 +68,6 @@ export type SendInput = {
   seenId?: string | null
   /** Send it all the same, whoever answered since or does not see who it is about. */
   again?: boolean
-  /** Lock owner when the caller holds an active contact lock under a custom owner id. */
   ownerId?: string
 }
 
@@ -138,7 +137,6 @@ function assertReachable(contact: ContactView, channel: 'sms' | 'email', to: str
 
 /** What the owner wrote or said yes to. */
 const byOwner = (source: Message['source'], id?: string) => source === 'me' || !!(id && db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.id, id), eq(approvals.status, 'approved'))).get())
-/** Nothing automatic texts somebody who did not agree to that kind of text, or emails an address on the never-email list. Sticky entries stop every send, even by hand. */
 function assertWanted(contactId: string, channel: 'sms' | 'email', to: string, m: { cc?: string | null; bcc?: string | null; offer?: boolean }, source: Message['source'], id?: string) {
   for (const address of addresses([to, m.cc, m.bcc].join(','))) {
     const sticky = isStickyBlocked(address)
@@ -242,7 +240,8 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (channel === 'email') for (const a of addresses([to, input.cc, input.bcc].join(','))) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) throw new AppError(`"${a}" is not an email address`)
   assertReachable(contact, channel, to, input)
   assertWanted(contact.id, channel, to, input, actor.actor, input.id)
-  assertNotLockedByOther(contact.id, input.ownerId)
+  if (actor.actor === 'workflow' || actor.actor === 'campaign' || actor.actor === 'agent') assertNotLocked(contact.id)
+  else assertNotLockedByOther(contact.id, input.ownerId)
   const whose = input.practice ? { sample: true } : contact
   // Nobody real gets these, so nothing has to be there or to work. What was chosen is written down all the same.
   const said = contact.sample || (input.practice && channel === 'sms') ? { memberId: input.as?.kind === 'member' ? input.as.id : me?.id ?? null, mailboxId: input.mailboxId } : speakerFor({ contactId: contact.id, channel, as: input.as, picked: channel === 'sms' ? input.fromNumbers ?? agentNumbers() : input.mailboxId, threadId: input.threadId })
@@ -303,7 +302,7 @@ export async function deliver(id: string): Promise<MessageView> {
     const contact = getContact(claimed.contactId)
     assertReachable(contact, claimed.channel, claimed.toAddress ?? '', claimed)
     assertWanted(contact.id, claimed.channel, claimed.toAddress ?? '', claimed, claimed.source, id)
-    if (claimed.scheduledAt) assertNotLockedByOther(contact.id, claimed.memberId)
+    if (claimed.scheduledAt || claimed.source === 'workflow' || claimed.source === 'campaign' || claimed.source === 'agent') assertNotLocked(contact.id, CONTACT_LOCK_ERROR)
     // It can turn out while the others are still waiting for their morning.
     if (isMany(claimed) && wrongNumbers(contact.id).has(`${contact.id} ${claimed.toAddress}`)) throw new AppError(wrongNumberText(claimed.toAddress!, contact.name), { status: 409, code: 'wrong_number' })
     provider = providerFor(claimed, contact)
@@ -347,12 +346,10 @@ export function failMessage(id: string, error: string, alert = true) {
 export const toWriter = (m: Pick<Message, 'source' | 'memberId'>) => { const id = m.memberId ?? (m.source === 'me' ? FIRST_ID : null); return id ? { to: [id] } : {} }
 /** For a message that goes out by itself, long after it was written: still their doing. */
 export const asWriter = (m: Pick<Message, 'source' | 'memberId' | 'runId'>) => ({ actor: m.source, runId: m.runId ?? undefined, depth: 0, by: m.source === 'me' || m.source === 'agent' ? m.memberId : null })
-/** How the error of an email that was returned to us starts. */
-export const CAME_BACK = 'This email came back.'
+export const BOUNCED = 'This email bounced.', hasBounced = (error?: string | null) => /^This email (bounced|came back)\./.test(error ?? '')
 export async function retryMessage(id: string) {
   const was = db.select().from(messages).where(eq(messages.id, id)).get()
-  // Without its old ID an email that came back is really sent again. With it, the copy in Sent would count as this one.
-  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, rfcMessageId: sql`iif(${messages.error} like ${`${CAME_BACK}%`}, null, ${messages.rfcMessageId})` }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
+  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(hasBounced(was?.error) && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
   // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
   if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)

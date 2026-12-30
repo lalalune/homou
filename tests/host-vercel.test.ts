@@ -26,7 +26,8 @@ const box = async () => (await w.note())!.box as string
 const another = async (than: string) => { await w.wait(async () => (await box()) !== than, `another machine than ${than}`); await inside() }
 /** There are several doors, and each looks again every fifteen seconds. */
 const inside = () => w.wait(async () => { for (let i = 0; i < 4; i++) if ((await olive('GET', '/api/me')).status !== 200) return false; return true }, 'the way in')
-const person = async (name: string) => { const p = await olive('POST', '/api/contacts', { firstName: name, email: `${name.toLowerCase()}@example.com`, phone: `+1415555${String(Math.floor(Math.random() * 9000) + 1000)}` }); expect(p.status, JSON.stringify(p.body)).toBe(200); return p.body.id as string }
+let lastDigits = 5000
+const person = async (name: string) => { const p = await olive('POST', '/api/contacts', { firstName: name, email: `${name.toLowerCase()}@example.com`, phone: `+1415555${++lastDigits}` }); expect(p.status, JSON.stringify(p.body)).toBe(200); return p.body.id as string }
 const text = (contactId: string, more: object = {}) => olive('POST', '/api/messages', { id: randomUUID(), contactId, channel: 'sms', body: 'Hello', ...more })
 const times = (id: string) => w.arrived.filter(a => a.id === id).length
 const door = () => [...w.vercel.projects.values()].find(p => p.env.HOMOU_DOOR)!.env
@@ -157,7 +158,7 @@ world('Going online at Vercel', () => {
     w.vercel.projects.set(other.id, { ...other })
     // The answer gets lost after it was made, after it was sent up, and Vercel stumbles in between.
     Object.assign(w.vercel.wrong, { 'forget POST /v11/projects': 1, 'POST /v10/projects/*/env': 1, 'forget POST /v13/deployments': 1, 'forget POST /v4/sandboxes': 1 })
-    await w.begin()
+    await w.begin(4)
     for (let i = 0; i < 6; i++) { try { await w.until('away'); break } catch (err) { expect(String(err)).not.toMatch(/^Error: Never/); await w.ask('POST', '/host/again', {}) } }
     expect((await w.view()).phase).toBe('away')
     expect(w.vercel.projects.size).toBe(2)
@@ -322,6 +323,9 @@ world('An update, and the way back', () => {
     const about = JSON.parse(fs.readFileSync(path.join(newer, 'package.json'), 'utf8'))
     fs.writeFileSync(path.join(newer, 'package.json'), JSON.stringify({ ...about, version: '99.0.0' }))
     await w.kill('SIGTERM')
+    expect(new Set(Object.values(w.vercel.sizes))).toEqual(new Set([4]))
+    expect((await olive('POST', '/api/host/memory', { gb: 2 })).status).toBe(200)
+    await another(was)
     w.program = w.vercel.program = newer
     // The token had an end, as the page says it may. The CRM goes on, and the page of the computer takes the next one.
     w.vercel.tokens = new Set(['vcp_anothertokenanother56'])
@@ -333,7 +337,8 @@ world('An update, and the way back', () => {
     await w.wait(async () => { const v = await w.view(); return v.phase === 'away' && !v.busy && v.onlineVersion === '99.0.0' }, 'the new version online')
     await inside()
     expect(await box()).not.toBe(was)
-    expect((await w.note())!.version).toBe('99.0.0')
+    expect(await w.note()).toMatchObject({ version: '99.0.0', memory: 2 })
+    expect(w.vercel.sizes[await box()]).toBe(2)
     expect((await olive('GET', `/api/contacts/${who}`)).body.firstName).toBe('Early')
     expect([...w.vercel.projects.keys()]).toEqual(projects)
   }, 180_000)
@@ -379,10 +384,24 @@ world('An update, and the way back', () => {
     await w.ask('POST', '/host/back', {})
     await expect(w.until('here')).rejects.toThrow(/newer version than this app/)
     await w.kill('SIGTERM')
-    w.env.CRM_MIGRATIONS = w.vercel.more.CRM_MIGRATIONS
+    Object.assign(w.env, { CRM_MIGRATIONS: w.vercel.more.CRM_MIGRATIONS, PACE: JSON.stringify({ again: 5_000 }) })
+    let refused = false
+    w.supabase.trouble = (p, call) => { const home = /rpc\/sync_online_swap$/.test(p) && call.body.includes('\\"home\\":true'); refused ||= home; return home ? 503 : null }
     await w.start()
     await w.ask('POST', '/host/back', {})
     await w.until('here')
+    await w.wait(() => refused, 'the computer says that it has everything')
+    await w.kill('SIGTERM')
+    const last = await box()
+    w.vercel.signal(last, 'SIGSTOP')
+    const late = w.vercel.cron()
+    await sleep(5_500)
+    w.vercel.signal(last, 'SIGCONT')
+    w.supabase.trouble = null
+    expect(await (await fetch(`${w.vercel.site}/api/homou-door?do=home`, { method: 'POST', headers: { authorization: `Bearer ${door().HOMOU_DOOR}` } })).json()).toEqual({ home: true })
+    await late
+    expect(w.vercel.boxes.size).toBe(0)
+    await w.start()
     expect((await w.ask('GET', '/contacts?limit=1')).body.total).toBe(people)
     expect((await w.ask('GET', '/files')).body.map((f: any) => f.name).sort()).toEqual(files)
     expect(new Set(w.arrived.map(a => a.id)).size).toBe(w.arrived.length)
@@ -399,6 +418,7 @@ world('An update, and the way back', () => {
     let said: unknown
     await w.wait(async () => { const r = await w.begin(); said = r.body; return r.status === 200 }, 'it begins').catch(err => { throw new Error(`${JSON.stringify(said)} ${err}`) })
     await w.wait(async () => (await w.note())!.epoch > epoch, 'the first machine began')
+    expect((await w.note())!.memory).toBe(2)
     w.vercel.signal(await box(), 'SIGKILL')
     await w.vercel.cron()
     const since = Date.now()

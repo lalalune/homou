@@ -16,6 +16,8 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Phone numbers](#phone-numbers)
 - [Who gets texts](#who-gets-texts)
 - [GitHub](#github)
+- [Perplexity](#perplexity)
+- [AI research](#ai-research)
 - [Find leads](#find-leads)
 - [Run it online](#run-it-online)
 - [Test it](#test-it)
@@ -33,6 +35,9 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
 | Booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts one small page online, and the CRM stays on your computer |
 | Suggested replies, Ask AI, agents, everything AI writes | with an [AI](#claude) |
+| AI that searches the web | with an [AI](#claude) and [Perplexity](#perplexity) |
+| AI that reads a site you are signed in to, such as LinkedIn | with an [AI](#claude) and the Homou app, see [AI research](#ai-research) |
+| Dictating in Ask AI | in Chrome, Edge, Safari and the Mac app by itself, everywhere with an API key of [OpenAI or Groq](#claude) |
 | The same data on several computers of yours | with [Supabase](#supabase) |
 | Teammates on their own computers, and everything going on while this one is off | by [running it online](#run-it-online), on your own account at Cloudflare or Vercel |
 
@@ -49,9 +54,9 @@ Leave that window open while you use the CRM. Closing it stops the CRM. The addr
 
 **From the folder to the app:** close the CRM in the folder and open the app. On the first screen of the setup, click **Take your data along** and choose the folder. Everything is copied, also your connections, and the folder stays as it is. Use only one of the two from then on, or people get things twice.
 
-The first time, it asks who you are and what you want to keep track of, and offers to fill itself with made-up people. You can skip all of it. What is left is listed on **Home**, under **Get set up**. Hidden that list? **Settings > Data > Show it on Home**.
+The first time, it asks for your name, email and website, what you want to keep track of and where it should run, and offers to fill itself with made-up people. You can skip everything except your email. What is left is listed on **Home**, under **Get set up**. Hidden that list? **Settings > Data > Show it on Home**.
 
-For alerts about new messages and reminders, click the bell at the top left, then **Turn on**.
+Your computer can show new messages, calls and reminders while you are in another window: click the bell at the top left, then **Turn on**. Which ones, you choose under **Settings > My profile > Notices**. In a browser the CRM has to stay open in a tab. The app does it by itself, also with its window closed. The app and a browser tab open at the same time both show them.
 
 ## Claude
 
@@ -77,7 +82,7 @@ Claude is not required. Any one of these does the same, and you can connect as m
 | **Mistral** | Mistral AI | Models from Europe |
 | **DeepSeek** | DeepSeek | Very cheap. What you send is kept in China |
 | **Groq** | Groq | Open models, very fast. The free plan is too small for agents |
-| **Perplexity** | Perplexity | Models from several companies in one account |
+| **Perplexity** | Perplexity | Needs paid API credit. The same card has the [web search](#perplexity) |
 | **Ollama** | Your own computer | Free, and nothing you ask leaves it. Needs a strong computer |
 
 **Which one does what:** choose the default, and one for quick jobs, under **Settings > AI**. Any chat, agent or AI step can use another one. A model that cannot see pictures or cannot work with your CRM says so before you choose it. Your limit per month counts all of them together.
@@ -162,9 +167,9 @@ The other place your whole CRM can run, see [Run it online](#run-it-online). Ver
 
 1. Go to **Settings > Connections > Vercel** and click **Open Vercel**. The card says what to choose there.
 2. Create the token, copy it, paste it into the CRM and click **Connect**. That alone costs nothing and moves nothing.
-3. Click **Host it on Vercel**.
+3. Click **Host it on Vercel** and pick how much memory it should have. All your workspaces share it, so each size says for how many it is recommended and about what it costs a month.
 
-It costs more than Cloudflare. The card says how much before you click.
+It costs more than Cloudflare. What the CRM says about the price is an estimate. Vercel sets the prices and bills you.
 
 ## Booking links
 
@@ -206,7 +211,7 @@ You can also add people by hand to any automation, at any time.
 4. Choose **Try it in practice** first. A day takes a minute and nothing leaves the computer.
 5. **Turn on**.
 
-Each inbox starts slowly and sends a little more every day, up to its limit. Whoever answers, bounces or unsubscribes gets no more. A later email answers in the same thread or starts a new one, you choose. Answers land in **Conversations** with a label, such as "Interested".
+Each inbox starts slowly and sends a little more every day, up to its limit. Whoever replies, bounces or unsubscribes gets no more. A later email replies in the same thread or starts a new one, you choose. Replies land in **Conversations** with a label, such as "Interested".
 
 Changed the steps while it is on? People get them after **Make changes live**. **Pause** holds everyone where they are, and **Carry on** goes on from there. **Stats** shows how every email, text and call did.
 
@@ -223,7 +228,7 @@ Texts, calls and voicemail. Paid. $1.15 a month for the number, about 1 cent a t
 
 People can call and text you right away. **You can call US and Canadian phones once Twilio has verified who you are.** That is free, happens on Twilio's own site and takes one to three days. **Texts to US numbers need registration first**, or phone companies block them. Click **Start registration** on the same page: the CRM asks for everything, checks it the way a reviewer does, sends it to Twilio and follows it until it is approved. The check of your ID happens on Twilio's own site. If Twilio does not take registrations from the CRM on your account, you send yours there too, with every line ready to copy. Buying a number needs no approval, only texting the US does. Plan one to three days for Twilio to verify your business, then up to a week for the review.
 
-Calls ring in the browser while the CRM is open. When nobody answers, or it is closed, callers get voicemail. They can ring your own phone as well, see below.
+Calls ring in the browser while the CRM is open. When nobody answers, or it is closed, callers get voicemail. They can ring your mobile or any other phone as well, see below.
 
 ## Phone numbers
 
@@ -234,7 +239,7 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 - **For each number:** click it for a name, whose it is, who rings, and its own greeting. When somebody else gets the number, that greeting does not go along.
 - **Recording and transcripts**, for each number: off at first. Recording is a quarter of a cent a minute, a transcript 2.4 cents. Twilio also keeps every recording and voicemail, for a twentieth of a cent a minute each month: 1,000 minutes are 50 cents a month. The CRM has a copy of its own, so you can delete them at Twilio. A computer voice tells the other side, because in many places everybody on the call has to agree. For transcripts Twilio wants you to accept its AI terms once, and the switch leads there. You find both in the dialer and in the conversation.
 - **A greeting in your own voice:** click **Record your own** or **Add a file**, listen, then **Use it**. Callers hear it with the CRM closed too.
-- **Ring my own phone too:** off at first, because Twilio charges for the second call. You press 1 to take a call, so the voicemail of your phone never gets a customer. It works once Twilio has verified who you are, like every call to a US or Canadian phone.
+- **Ring your mobile:** open the number and choose under **Calls**: here and on another phone, here and then another phone, or only another phone. In a team that phone can also be the last one, when nobody answers. Switch on **Only in my hours** and it rings there only then. Twilio keeps your hours, so the mobile is quiet at night with your computer off too. It is off at first, because Twilio charges for the second call. Whoever answers presses 1 to take the call, so the voicemail of that phone never gets a customer. It works once Twilio has verified who you are, like every call to a US or Canadian phone.
 - **Hand a call over** in the call window: ask a teammate first while the customer hears music, or hand it over right away. If nobody takes it, it comes back to you, and then to voicemail.
 - **No longer needed?** Open it and click the three dots. **Stop using it here** keeps it at Twilio, which still charges for it. **Give it back to Twilio** ends that, and you may not get the same number again.
 
@@ -255,6 +260,40 @@ What people agreed to is kept with them, word for word, with the time and the pa
 ## GitHub
 
 Lets agents check answers against the code of what you sell. Go to **Settings > Company knowledge**, or the **Knowledge** of one agent, and add **Code from GitHub**. Use the GitHub tool you are signed in to, or paste a token that can only read. A public repository needs neither: paste its address. Files that hold secrets are left out, and anything that looks like a key is blanked out.
+
+## Perplexity
+
+Go to **Settings > Connections > Perplexity**, under AI models. It is folded away there until it is connected. The card has two parts, and each has a key of its own:
+
+- **AI search** looks up people and companies on the web for the [AI research](#ai-research) step. The AI that reads what comes back is [connected on its own](#claude). About half a cent per search, and free sign-up credit works.
+- **AI chat** uses Perplexity as your AI throughout Homou, instead of Claude or ChatGPT. It needs paid API credit. With free sign-up credit alone Perplexity refuses the key, and AI search is not affected.
+
+1. Click **Open API keys**, make a key and copy it. The same key can go into both parts.
+2. Paste it and click **Connect**. For AI chat, click **Set up** first. It is tried once, for far less than a cent, and then kept encrypted.
+
+API credit is separate from a Perplexity Pro or Max plan. You buy it on [Perplexity's billing page](https://console.perplexity.ai/project/billing).
+
+What AI searches for goes to Perplexity, such as a name and a company. When the credit is used up or the key stops working, the CRM says so on every screen, with a button to where it is solved.
+
+## AI research
+
+A step in an automation. Write what to find out and what you want back, and later steps can use the answer, for example in an email. It needs an [AI](#claude), and [Perplexity](#perplexity) to search the web.
+
+**How deep?** sets how much it may look. Quick is one search, Normal up to 3 searches and 3 pages, Thorough up to 6 searches and 8 pages. At Perplexity a look-up costs at most 0.1, 1.5 or 3 cents, plus what your AI costs.
+
+**Sites you are signed in to,** such as LinkedIn or Instagram, need the Homou app: the download, or on a Mac the one from `npm run app`. Run that again after an update.
+
+1. Open the step in the app and click **Add an account**.
+2. Pick the site or type its address.
+3. Sign in on its own page, then click **Done**.
+
+What to know:
+- AI only opens pages there and scrolls, up to 5, 10 or 20 times by how deep. It never clicks, types, posts or sends, and the pages for messages, notifications and settings stay closed.
+- The sign-in stays in the app on that computer. What AI reads there goes to the company behind your AI.
+- That computer has to be on with Homou open. While it is not, people wait at the step, and go on by themselves when it is back. Turn **Go on by itself** off to press **Resume** yourself.
+- With several computers, sign in on the one that runs your automations. With your CRM online, that is the one you put it online from.
+- With a team, only an owner can turn on or try a step that uses accounts.
+- To the site these are your own visits. LinkedIn, for one, shows people who looked at their profile. Some sites forbid reading them this way in their terms and may limit your account.
 
 ## Find leads
 
@@ -285,6 +324,7 @@ That is all. You can go on working while it is prepared. Then it closes on this 
 - This computer does nothing by itself any more, so nothing goes out twice. It may be off. Keep it all the same: only from there you can update your online CRM, change its domain, bring it back, or get in again without your password.
 - Mailboxes, your phone number and Supabase go on without a new sign-in. **First thing to do there:** tell Google the new address, or no other Google account can be connected. Each click is under **Settings > Connections > Google**. The same goes for a domain of your own that you add later.
 - Your booking page stays where it is.
+- At Vercel you can change the memory at any time, on the card under **Settings > Connections > Vercel** or on the page of this computer. Your CRM pauses for a few seconds.
 - Not online: AI through the sign-in on your computer (it takes an API key there), and lists that come in by themselves from your Downloads folder. Lead platforms still open inside the app on the computer you put it online from.
 
 **An update of the app** brings your online CRM along. It stops for a minute or two for that, and when the update changes how the data is kept, it is tried on a copy first.
@@ -309,8 +349,9 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Supabase | Writes a record and a file, reads them and deletes them | Free |
 | Google | Sends yourself an email and adds an event, then removes both | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
-| Cloudflare | Opens your page, counts an open, books a time and cancels it | Free |
+| Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |
+| Perplexity | One quick search for AI search, two short questions for AI chat | Far less than a cent |
 
 The Twilio card can also text or call your own phone. That costs a cent or two, and the button says so.
 

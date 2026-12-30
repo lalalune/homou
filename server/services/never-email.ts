@@ -35,14 +35,12 @@ export function blockedEntry(address: string): { reason: Blocked['reason']; stic
   return row ? { reason: row.reason, sticky: !!row.sticky } : null
 }
 export const blockedAs = (email: string): Blocked['reason'] | null => blockedEntry(email)?.reason ?? null
-/** Sticky entries block every send, even manual or approved ones, and match both plain addresses and SHA-256 digests. */
 export const isStickyBlocked = (address: string): Blocked['reason'] | null => {
   if (!sqlite.prepare('select 1 from blocklist where sticky = 1 limit 1').get()) return null
   const hit = blockedEntry(address)
   return hit?.sticky ? hit.reason : null
 }
 const JUST = 86_400_000
-/** Why nothing automatic may go to this address right now, or null. Whoever just wrote or booked themself gets their answer, but never after they unsubscribed or on a sticky entry. */
 export function neverEmail(contactId: string, address: string): Blocked['reason'] | null {
   const hit = blockedEntry(address), since = Date.now() - JUST
   if (!hit) return null

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import { AppError } from '../../server/lib/errors.ts'
-import { isUsedUp, USED_UP } from './limits.ts'
+import { backAt, CAPPED, isCapped, isUsedUp, USED_UP } from './limits.ts'
 import { place, type Cursor } from './place.ts'
 
 /**
@@ -92,7 +92,8 @@ export function calls({ parts, count }: Parsed, value: (p: string | number) => u
 
 /** The messages end in the name SQLite has for it, and that is where the rest of the CRM looks for it. */
 const named = (err: unknown) => {
-  if (isUsedUp(err)) return new AppError(USED_UP, { status: 503, code: 'used_up' })
+  if (isUsedUp(err)) { place.usedUpAt = Date.now(); return new AppError(USED_UP, { status: 503, code: 'used_up', data: { until: backAt() } }) }
+  if (isCapped(err)) return new AppError(CAPPED, { status: 503, code: 'host_away' })
   const text = String((err as Error)?.message ?? err), code = /\bSQLITE_[A-Z_]+/.exec(text)?.[0]
   return code ? Object.assign(err as Error, { code: code !== 'SQLITE_CONSTRAINT' ? code : /^UNIQUE/i.test(text) ? 'SQLITE_CONSTRAINT_UNIQUE' : /^FOREIGN KEY/i.test(text) ? 'SQLITE_CONSTRAINT_FOREIGNKEY' : code }) : err
 }
@@ -117,7 +118,7 @@ const KEEPS = /^\s*(select|with)\b/i, NOT = /\b(insert|update|delete|replace\s+i
 const copyOf = (rows: any[]) => rows.map(r => (Array.isArray(r) ? [...r] : r && typeof r === 'object' && !ArrayBuffer.isView(r) ? { ...r } : r))
 const forgetAll = () => { kept.clear(); held = 0 }
 function forget(sql: string) {
-  const [, table] = /^\s*(?:insert\s+into|update(?:\s+or\s+\w+)?)\s+(?:main\.)?["`]?(\w+)/i.exec(sql) ?? []
+  const [, table] = /^\s*(?:insert\s+into|update(?:\s+or\s+\w+)?|delete\s+from(?=\s+["`]?settings\b))\s+(?:main\.)?["`]?(\w+)/i.exec(sql) ?? []
   // A row that goes takes others along, and more may happen at once.
   if (!table) return forgetAll()
   // The triggers write there with every change, and message_facts is only another way to look at the messages.

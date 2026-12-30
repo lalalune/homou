@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "100594af-adbf-4094-bca7-f1523e25e335",
-  "prevId": "5a426f11-a7f0-4f86-943e-a699dbcdebe4",
+  "id": "43fc61e7-8eca-440a-83bc-1d1927b748b7",
+  "prevId": "56fc246f-2f0c-407e-aba4-b99a6cfb434c",
   "tables": {
     "activities": {
       "name": "activities",
@@ -103,6 +103,15 @@
             "opportunity_id"
           ],
           "isUnique": false
+        },
+        "activities_company": {
+          "name": "activities_company",
+          "columns": [
+            "company_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"activities\".\"company_id\" is not null"
         },
         "activities_member": {
           "name": "activities_member",
@@ -487,6 +496,15 @@
             "contact_id"
           ],
           "isUnique": false
+        },
+        "ai_runs_spent": {
+          "name": "ai_runs_spent",
+          "columns": [
+            "created_at",
+            "model",
+            "cost_usd"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {
@@ -561,103 +579,6 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "api_tokens": {
-      "name": "api_tokens",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "token_hash": {
-          "name": "token_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "prefix": {
-          "name": "prefix",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "scopes": {
-          "name": "scopes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'[\"*\"]'"
-        },
-        "outbound_mode": {
-          "name": "outbound_mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'always_ask'"
-        },
-        "last_used_at": {
-          "name": "last_used_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "api_tokens_tokenHash_unique": {
-          "name": "api_tokens_tokenHash_unique",
-          "columns": [
-            "token_hash"
-          ],
-          "isUnique": true
-        },
-        "api_tokens_user": {
-          "name": "api_tokens_user",
-          "columns": [
-            "user_id"
-          ],
-          "isUnique": false
-        }
-      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -1253,21 +1174,6 @@
           "autoincrement": false,
           "default": "'manual'"
         },
-        "digest": {
-          "name": "digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sticky": {
-          "name": "sticky",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -1283,13 +1189,6 @@
             "value"
           ],
           "isUnique": true
-        },
-        "blocklist_digest": {
-          "name": "blocklist_digest",
-          "columns": [
-            "digest"
-          ],
-          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -1716,13 +1615,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "domain": {
-          "name": "domain",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "phone": {
           "name": "phone",
           "type": "text",
@@ -1786,20 +1678,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "segment_id": {
-          "name": "segment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "custom": {
           "name": "custom",
           "type": "text",
@@ -1838,57 +1716,9 @@
           ],
           "isUnique": false,
           "where": "\"companies\".\"assigned_id\" is not null"
-        },
-        "companies_domain": {
-          "name": "companies_domain",
-          "columns": [
-            "domain"
-          ],
-          "isUnique": false
-        },
-        "companies_project": {
-          "name": "companies_project",
-          "columns": [
-            "project_id"
-          ],
-          "isUnique": false
-        },
-        "companies_segment": {
-          "name": "companies_segment",
-          "columns": [
-            "segment_id"
-          ],
-          "isUnique": false
         }
       },
-      "foreignKeys": {
-        "companies_project_id_projects_id_fk": {
-          "name": "companies_project_id_projects_id_fk",
-          "tableFrom": "companies",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "companies_segment_id_segments_id_fk": {
-          "name": "companies_segment_id_segments_id_fk",
-          "tableFrom": "companies",
-          "tableTo": "segments",
-          "columnsFrom": [
-            "segment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -1966,67 +1796,6 @@
           "name": "contact_followers_member_id_contact_id_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "contact_locks": {
-      "name": "contact_locks",
-      "columns": {
-        "target_key": {
-          "name": "target_key",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "fencing_token": {
-          "name": "fencing_token",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 1
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "contact_locks_expires": {
-          "name": "contact_locks_expires",
-          "columns": [
-            "expires_at"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -2147,20 +1916,6 @@
         },
         "company_id": {
           "name": "company_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "segment_id": {
-          "name": "segment_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -2341,20 +2096,6 @@
           ],
           "isUnique": false
         },
-        "contacts_project": {
-          "name": "contacts_project",
-          "columns": [
-            "project_id"
-          ],
-          "isUnique": false
-        },
-        "contacts_segment": {
-          "name": "contacts_segment",
-          "columns": [
-            "segment_id"
-          ],
-          "isUnique": false
-        },
         "contacts_created": {
           "name": "contacts_created",
           "columns": [
@@ -2403,32 +2144,6 @@
           "tableTo": "companies",
           "columnsFrom": [
             "company_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "contacts_project_id_projects_id_fk": {
-          "name": "contacts_project_id_projects_id_fk",
-          "tableFrom": "contacts",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "contacts_segment_id_segments_id_fk": {
-          "name": "contacts_segment_id_segments_id_fk",
-          "tableFrom": "contacts",
-          "tableTo": "segments",
-          "columnsFrom": [
-            "segment_id"
           ],
           "columnsTo": [
             "id"
@@ -2712,6 +2427,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "folder": {
+          "name": "folder",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "created_at": {
           "name": "created_at",
@@ -4040,6 +3762,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "totp_at": {
+          "name": "totp_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "totp_last": {
           "name": "totp_last",
           "type": "integer",
@@ -4054,6 +3783,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'[]'"
+        },
+        "email_at": {
+          "name": "email_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {},
@@ -4927,20 +4663,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "segment_id": {
-          "name": "segment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "pipeline_id": {
           "name": "pipeline_id",
           "type": "text",
@@ -5048,7 +4770,8 @@
         "opps_stage": {
           "name": "opps_stage",
           "columns": [
-            "stage_id"
+            "stage_id",
+            "position"
           ],
           "isUnique": false
         },
@@ -5056,20 +4779,6 @@
           "name": "opps_contact",
           "columns": [
             "contact_id"
-          ],
-          "isUnique": false
-        },
-        "opps_project": {
-          "name": "opps_project",
-          "columns": [
-            "project_id"
-          ],
-          "isUnique": false
-        },
-        "opps_segment": {
-          "name": "opps_segment",
-          "columns": [
-            "segment_id"
           ],
           "isUnique": false
         },
@@ -5102,32 +4811,6 @@
           "tableTo": "companies",
           "columnsFrom": [
             "company_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "opportunities_project_id_projects_id_fk": {
-          "name": "opportunities_project_id_projects_id_fk",
-          "tableFrom": "opportunities",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "opportunities_segment_id_segments_id_fk": {
-          "name": "opportunities_segment_id_segments_id_fk",
-          "tableFrom": "opportunities",
-          "tableTo": "segments",
-          "columnsFrom": [
-            "segment_id"
           ],
           "columnsTo": [
             "id"
@@ -5183,13 +4866,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "position": {
           "name": "position",
           "type": "integer",
@@ -5220,277 +4896,8 @@
           "autoincrement": false
         }
       },
-      "indexes": {
-        "pipelines_project": {
-          "name": "pipelines_project",
-          "columns": [
-            "project_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "pipelines_project_id_projects_id_fk": {
-          "name": "pipelines_project_id_projects_id_fk",
-          "tableFrom": "pipelines",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "projects": {
-      "name": "projects",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "slug": {
-          "name": "slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "domain": {
-          "name": "domain",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "description": {
-          "name": "description",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'active'"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "projects_slug_unique": {
-          "name": "projects_slug_unique",
-          "columns": [
-            "slug"
-          ],
-          "isUnique": true
-        },
-        "projects_status": {
-          "name": "projects_status",
-          "columns": [
-            "status"
-          ],
-          "isUnique": false
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "segments": {
-      "name": "segments",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "pipeline_id": {
-          "name": "pipeline_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "slug": {
-          "name": "slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'testing'"
-        },
-        "ignored_reason": {
-          "name": "ignored_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "icp_summary": {
-          "name": "icp_summary",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "disqualifiers": {
-          "name": "disqualifiers",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "demand_score": {
-          "name": "demand_score",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "aeo_score": {
-          "name": "aeo_score",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "notes": {
-          "name": "notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "deleted_at": {
-          "name": "deleted_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "segments_project": {
-          "name": "segments_project",
-          "columns": [
-            "project_id"
-          ],
-          "isUnique": false
-        },
-        "segments_pipeline": {
-          "name": "segments_pipeline",
-          "columns": [
-            "pipeline_id"
-          ],
-          "isUnique": false
-        },
-        "segments_status": {
-          "name": "segments_status",
-          "columns": [
-            "status"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "segments_project_id_projects_id_fk": {
-          "name": "segments_project_id_projects_id_fk",
-          "tableFrom": "segments",
-          "tableTo": "projects",
-          "columnsFrom": [
-            "project_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "segments_pipeline_id_pipelines_id_fk": {
-          "name": "segments_pipeline_id_pipelines_id_fk",
-          "tableFrom": "segments",
-          "tableTo": "pipelines",
-          "columnsFrom": [
-            "pipeline_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -7279,6 +6686,13 @@
         },
         "description": {
           "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "folder": {
+          "name": "folder",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

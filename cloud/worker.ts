@@ -38,7 +38,7 @@ async function route(request: Request, env: Env, ctx: Ctx): Promise<Response> {
   if (what === 'sync') return sync(request, env, url).catch(err => { if (/free tier daily/i.test(String(err))) return json({ error: 'Limit' }, 429); throw err })
   if (what === 'o' && reading && token?.endsWith('.gif') && n === undefined) return open(request, env, ctx, token.slice(0, -4))
   if (what === 'c' && reading && signature && rest === undefined) return click(request, env, ctx, token, n, signature, url.searchParams.get('u'))
-  if (what === 'u' && token && n === undefined && (reading || request.method === 'POST')) return unsubscribe(request, env, ctx, token)
+  if (what === 'u' && token && n === undefined && (reading || request.method === 'POST')) return unsubscribe(request, env, token)
   if (/^\/b$|^\/(b|m)\/|^\/api\/book(\/|$)/.test(pathname)) {
     const answer = await booking(request, env, ctx)
     if (answer) return answer

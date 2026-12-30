@@ -29,7 +29,7 @@ let n = 0
 const person = () => createContact({ firstName: `P${++n}`, email: `p${n}@client${n}.test`, type: 'cold' })
 const mail = (k: number, config: Record<string, unknown> = {}): WorkflowStep => ({ id: `mail_${k}`, type: 'send_email', config: { subject: `Subject ${k}`, html: `<p>Email ${k}</p>`, thread: 'new', ...config } })
 const wait = (amount: number, unit = 'days'): WorkflowStep => ({ id: `wait_${amount}${unit}`, type: 'wait', config: { mode: 'duration', duration: { amount, unit } } })
-function start(steps: WorkflowStep[], who: { id: string }[], settings: SettingsPatch = {}) { const w = flow(steps, settings); addPeople(w.id, { contactIds: who.map(p => p.id) }); return publish(w.id) }
+async function start(steps: WorkflowStep[], who: { id: string }[], settings: SettingsPatch = {}) { const w = flow(steps, settings); await addPeople(w.id, { contactIds: who.map(p => p.id) }); return publish(w.id) }
 const to = (p: { email: string | null }) => ann.sent().filter(m => ann.header(m.id, 'To') === p.email).map(m => ann.header(m.id, 'Subject'))
 
 beforeAll(async () => {
@@ -48,7 +48,7 @@ it('sends once when Gmail takes an email, the answer is lost, and Sent cannot be
   let day = 7
   for (const why of ['no internet', 'too many requests', 'signed out'] as const) {
     vi.setSystemTime(at(2027, 6, day, 9))
-    const p = person(), w = start([mail(1), wait(1), mail(2, { thread: 'reply' })], [p])
+    const p = person(), w = await start([mail(1), wait(1), mail(2, { thread: 'reply' })], [p])
     // Gmail files it, and from that moment on nothing gets through.
     ann.trouble(/POST \/upload/, 'act then drop')
     fake.onCall = key => {
@@ -73,7 +73,7 @@ it('sends once when Gmail takes an email, the answer is lost, and Sent cannot be
 it('finds an email that left among everything sent since, also when Gmail gave it another ID', async () => {
   vi.setSystemTime(at(2027, 7, 5, 9))
   ann.rewriteMessageIds = true
-  const p = person(), w = start([mail(1)], [p])
+  const p = person(), w = await start([mail(1)], [p])
   ann.trouble(/POST \/upload/, 'act then drop'); ann.trouble(/GET \/gmail\/(messages|profile)/, { status: 500 }, 1000)
   await run(at(2027, 7, 5, 9, 20))
   expect(to(p)).toEqual(['Subject 1'])
@@ -114,7 +114,7 @@ it('holds back an email that waited for Google when it should not go out any mor
   // The rest says why, and never leaves by itself any more.
   vi.setSystemTime(at(2027, 8, 3, 12)); await look(); await tick()
   expect(all.map(p => to(p).length)).toEqual([2, 1, 1, 1, 2])
-  expect(db.select().from(messages).where(eq(messages.status, 'failed')).all().filter(m => all.some(p => p.id === m.contactId)).map(m => m.error).sort()).toEqual([expect.stringContaining('The automation'), expect.stringContaining('They answered'), expect.stringContaining('never-email list')].sort((a, b) => String(a).localeCompare(String(b))))
+  expect(db.select().from(messages).where(eq(messages.status, 'failed')).all().filter(m => all.some(p => p.id === m.contactId)).map(m => m.error).sort()).toEqual([expect.stringContaining('The automation'), expect.stringContaining('never-email list'), expect.stringContaining('They replied')].sort((a, b) => String(a).localeCompare(String(b))))
 })
 it('reads what came in overnight before anyone hears from it, also when the first look after waking up finds no internet', async () => {
   vi.setSystemTime(at(2027, 8, 9, 9)); const id = listMailboxes()[0].id, look = () => inAccount(id, checkGoogle)
@@ -135,7 +135,7 @@ it('reads what came in overnight before anyone hears from it, also when the firs
 })
 it('stops for an answer to an email that was only found to have gone out', async () => {
   vi.setSystemTime(at(2027, 8, 16, 9)); ann.calm(); const id = listMailboxes()[0].id, look = () => inAccount(id, checkGoogle)
-  const p = person(), w = start([mail(1), wait(2, 'hours'), { id: 'call', type: 'create_task', config: { title: 'Call {{contact.first_name}} about "{{steps.mail_1.subject}}"', type: 'call' } }, { ...wait(1), id: 'wait_9' }, mail(2)], [p])
+  const p = person(), w = await start([mail(1), wait(2, 'hours'), { id: 'call', type: 'create_task', config: { title: 'Call {{contact.first_name}} about "{{steps.mail_1.subject}}"', type: 'call' } }, { ...wait(1), id: 'wait_9' }, mail(2)], [p])
   // One that is still running from before does not count.
   await tick(); await look(); await look()
   // Gmail takes it and nobody hears. The next look at the mailbox finds it in Sent.

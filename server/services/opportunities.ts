@@ -1,11 +1,12 @@
-import { and, asc, desc, eq, inArray, isNotNull, max, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, max, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import type { ConditionGroup, Opportunity, OpportunityView, Pipeline, PipelineView, Stage } from '../../shared/types.ts'
 import { matches } from '../../shared/conditions.ts'
 import { triggerDef } from '../../shared/workflows.ts'
 import { activities, companies, contacts, db, files, notes, opportunities, pipelines, stages, tasks, withDeleted, workflowRuns } from '../db/index.ts'
-import { asSeen, changed, currentActor, emit, runAs } from '../lib/bus.ts'
+import { asSeen, changed, currentActor, emit, NO_START, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
+import { inParts } from '../lib/parts.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { heldBefore, undoWindow } from '../lib/undo.ts'
@@ -117,14 +118,14 @@ const direct = alias(companies, 'direct_company'), viaContact = alias(companies,
 
 function query(where?: SQL, page?: { limit?: number; offset?: number }): OpportunityView[] {
   const base = db.select({
-    opp: opportunities, first: contacts.firstName, last: contacts.lastName, email: contacts.email, phone: contacts.phone,
+    opp: opportunities, first: contacts.firstName, last: contacts.lastName, email: contacts.email, phone: contacts.phone, whose: contacts.assignedId,
     companyId: direct.id, companyName: sql<string | null>`coalesce(${direct.name}, ${viaContact.name})`, stageName: stages.name, stageColor: stages.color, pipelineName: pipelines.name,
   }).from(opportunities)
     .innerJoin(stages, eq(stages.id, opportunities.stageId)).innerJoin(pipelines, eq(pipelines.id, opportunities.pipelineId))
     .leftJoin(contacts, eq(contacts.id, opportunities.contactId)).leftJoin(direct, eq(direct.id, opportunities.companyId)).leftJoin(viaContact, eq(viaContact.id, contacts.companyId))
     .where(where).orderBy(asc(opportunities.position), desc(opportunities.createdAt))
   const rows = page ? base.limit(page.limit ?? -1).offset(page.offset ?? 0).all() : base.all()
-  return rows.map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
+  return rows.map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, contactAssignedId: r.whose, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
 }
 export type OpportunityQuery = { pipelineId?: string; contactId?: string; companyId?: string; projectId?: string; segmentId?: string; status?: Opportunity['status']; search?: string; filters?: ConditionGroup; who?: string; limit?: number; offset?: number }
 export function listOpportunities(q: OpportunityQuery = {}) {
@@ -139,7 +140,6 @@ export function listOpportunities(q: OpportunityQuery = {}) {
   const offset = q.offset ?? 0
   return rows.slice(offset, q.limit !== undefined ? offset + q.limit : undefined)
 }
-/** How many there are in each pipeline. Counts in SQL unless custom filters need to be checked row by row. */
 export function countOpportunities(q: Pick<OpportunityQuery, 'status' | 'filters' | 'who' | 'projectId' | 'segmentId'> = {}): Record<string, number> {
   const filters = forMe(q.filters)
   if (filters?.conditions.length) {
@@ -192,7 +192,7 @@ export function createOpportunity({ contactName, companyName, ...input }: Opport
   const contact = input.contactId ? db.select().from(contacts).where(eq(contacts.id, input.contactId)).get()! : null
   const top = db.select({ p: sql<number | null>`min(${opportunities.position})` }).from(opportunities).where(eq(opportunities.stageId, spot.stageId)).get()?.p ?? 1
   const name = typed || `${contact!.firstName} ${contact!.lastName}`.trim() || contact!.email || 'New opportunity'
-  const status = input.status ?? 'open', { actor, by } = currentActor(), assignedId = input.assignedId === undefined ? contact?.assignedId ?? adder() : input.assignedId
+  const status = input.status ?? 'open', { actor, by } = currentActor(), assignedId = input.assignedId === undefined ? adder() ?? contact?.assignedId : input.assignedId
   const row = db.insert(opportunities).values({ ...input, assignedId, ...spot, name, status, position: input.position ?? top - 1, closedAt: status === 'open' ? null : Date.now() }).returning().get()
   const view = getOpportunity(row.id)
   logActivity({ type: 'opportunity_created', title: `Opportunity added: ${name}`, contactId: row.contactId, companyId: row.companyId, opportunityId: row.id, meta: { stage: view.stageName, pipeline: view.pipelineName } })
@@ -204,31 +204,45 @@ export function createOpportunity({ contactName, companyName, ...input }: Opport
 }
 
 /** Dropping a card between two others halves the gap each time. When the gap gets too small to split, the stage is renumbered. */
-function spreadOut(stageId: string, id: string, position: number) {
-  const gap = db.select({ n: sql<number | null>`min(abs(${opportunities.position} - ${position}))` }).from(opportunities).where(and(eq(opportunities.stageId, stageId), ne(opportunities.id, id))).get()?.n
-  if (gap == null || gap > 1e-6) return
+export function spreadOut(stageId: string) {
+  if (!db.get(sql`select 1 from (select position - lag(position) over (order by position) gap from opportunities where stage_id = ${stageId}) where gap <= 1e-6`)) return
   const rows = db.select({ id: opportunities.id }).from(opportunities).where(eq(opportunities.stageId, stageId)).orderBy(asc(opportunities.position), desc(opportunities.createdAt)).all()
   db.transaction(tx => rows.forEach((o, i) => { tx.update(opportunities).set({ position: i + 1 }).where(eq(opportunities.id, o.id)).run() }))
 }
 
 // ---- Moves made by hand ----
 
-type Held = Pick<Opportunity, 'stageId' | 'stageChangedAt' | 'status' | 'closedAt'> & { by: string | null; timer?: NodeJS.Timeout; activityIds: string[] }
-const held = new Map<string, Held>(), kept = heldBefore<Pick<Held, 'stageId' | 'status' | 'by'>>('held_moves')
+type Held = Pick<Opportunity, 'stageId' | 'stageChangedAt' | 'status' | 'closedAt'> & { by: string | null; put: Record<string, number>; timer?: NodeJS.Timeout; back?: boolean; activityIds: string[] }
+const held = new Map<string, Held>(), kept = heldBefore<Pick<Held, 'stageId' | 'status' | 'by' | 'put'>>('held_moves')
+export const moveCanBeUndone = (id: string | undefined) => !!id && held.has(id)
 
-function announce(o: OpportunityView, from: Pick<Opportunity, 'stageId' | 'status'>) {
-  const link = { contactId: o.contactId, opportunityId: o.id }
-  if (o.stageId !== from.stageId) emit('opportunity.stage_changed', { ...link, data: { from: from.stageId, to: o.stageId, pipelineId: o.pipelineId } })
-  if (o.status !== from.status) emit('opportunity.status_changed', { ...link, data: { from: from.status, to: o.status } })
+function announce(o: OpportunityView, from: Pick<Opportunity, 'stageId' | 'status'>, put: Held['put'] = {}) {
+  const link = { contactId: o.contactId, opportunityId: o.id }, ctx = currentActor(), as = (to: string, tell: () => void) => runAs({ ...ctx, depth: put[to] ?? ctx.depth }, tell)
+  if (o.stageId !== from.stageId) as(o.stageId, () => emit('opportunity.stage_changed', { ...link, data: { from: from.stageId, to: o.stageId, pipelineId: o.pipelineId } }))
+  if (o.status !== from.status) as(o.status, () => emit('opportunity.status_changed', { ...link, data: { from: from.status, to: o.status } }))
 }
 function release(id: string) {
   const from = held.get(id), o = findOpportunity(id)
-  clearTimeout(from?.timer)
+  if (from?.back) return
   held.delete(id)
   kept.keep(id, null)
   // The move of whoever made it, even when an automation or somebody else is what made it final.
-  if (from && o) runAs({ actor: 'me', by: from.by, depth: 0 }, () => announce(o, from))
+  if (from && o) runAs({ actor: 'me', by: from.by, depth: 0 }, () => announce(o, from, from.put))
 }
+function countDown(ids: string[], ms: number) {
+  const timer = setTimeout(() => void inParts(ids, 200, part => { for (const id of part) if (held.get(id)?.timer === timer) release(id) }), ms)
+  for (const id of ids) held.get(id)!.timer = timer
+}
+export async function asOneMove<T>(ids: string[], back: boolean, work: () => Promise<T>) {
+  const each = (fn: (from: Held, id: string) => void) => db.transaction(() => { for (const id of ids) { const from = held.get(id); if (from) fn(from, id) } })
+  each((from, id) => { from.timer = undefined; if (back) { from.back = true; kept.keep(id, null) } })
+  try { return await work() } finally {
+    if (back) each((from, id) => { from.back = false; writeDown(id, from) })
+    const left = ids.filter(id => held.has(id))
+    if (left.length) countDown(left, undoWindow.ms * 4 / 3)
+  }
+}
+const writeDown = (id: string, { stageId, status, by, put }: Held) => kept.keep(id, { stageId, status, by, put })
 /** For when the CRM closes: nothing that was moved may be forgotten. */
 export const releaseMoves = () => { for (const id of [...held.keys()]) release(id) }
 /** And for when it could not close properly: what was held then counts now. */
@@ -236,8 +250,8 @@ export function tellMoves() { for (const [id, from] of Object.entries(kept.all()
 
 /** What the timeline tells about, besides the stage and the status, which have lines of their own. */
 const details = (o: Opportunity) => ({ ...o.custom, name: o.name, value: o.valueCents / 100, expected_close_at: o.expectedCloseAt, source: o.source })
-export function updateOpportunity(id: string, { assignedId, ...input }: OpportunityInput) {
-  const byHand = currentActor().actor === 'me' && undoWindow.ms > 0
+export function updateOpportunity(id: string, { assignedId, ...input }: OpportunityInput, many?: Partial<Pick<Opportunity, 'stageChangedAt' | 'closedAt'>>) {
+  const { actor, by, depth } = currentActor(), byHand = actor === 'me' && undoWindow.ms > 0
   if (!byHand) release(id)
   const before = getOpportunity(id)
   const values: Partial<Opportunity> = { ...input }
@@ -247,19 +261,21 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
   const stageMoved = values.stageId && values.stageId !== before.stageId
   const statusMoved = values.status && values.status !== before.status
   if (stageMoved) {
-    values.stageChangedAt = Date.now()
+    values.stageChangedAt = many?.stageChangedAt ?? Date.now()
     values.position ??= (db.select({ p: max(opportunities.position) }).from(opportunities).where(eq(opportunities.stageId, values.stageId!)).get()?.p ?? 0) + 1
   }
   if (statusMoved) {
-    values.closedAt = values.status === 'open' ? null : Date.now()
+    values.closedAt = values.status === 'open' ? null : many?.closedAt !== undefined ? many.closedAt : Date.now()
     if (values.status !== 'lost') values.lostReason = null
   }
-  const moved = stageMoved || statusMoved, first = held.get(id)
+  const moved = stageMoved || statusMoved, to = [stageMoved && values.stageId, statusMoved && values.status].filter(v => !!v) as string[], past = held.get(id)
+  if (past && many && !past.back && depth === NO_START && ((stageMoved && before.stageId !== past.stageId && past.put[before.stageId] < depth) || (statusMoved && before.status !== past.status && past.put[before.status] < depth))) release(id)
+  const first = held.get(id)
   if (first && stageMoved && values.stageId === first.stageId) values.stageChangedAt = first.stageChangedAt
   if (first && statusMoved && values.status === first.status) values.closedAt = first.closedAt
   if (Object.keys(values).length) db.update(opportunities).set(values).where(eq(opportunities.id, id)).run()
   if (assignedId !== undefined) assign({ what: 'opportunities', ids: [id], to: assignedId ? { kind: 'member', id: assignedId } : { kind: 'nobody' } })
-  if (values.position !== undefined) spreadOut(values.stageId ?? before.stageId, id, values.position)
+  if (input.position !== undefined && !many) spreadOut(values.stageId ?? before.stageId)
   const after = getOpportunity(id)
   const link = { contactId: after.contactId, opportunityId: id }
   const logged: string[] = []
@@ -272,9 +288,10 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
   }
   if (moved && !byHand) announce(after, before)
   if (moved && byHand) {
-    const from: Held = first ?? { stageId: before.stageId, stageChangedAt: before.stageChangedAt, status: before.status, closedAt: before.closedAt, by: null, activityIds: [] }
-    clearTimeout(from.timer)
-    from.by = currentActor().by
+    const from: Held = first ?? { stageId: before.stageId, stageChangedAt: before.stageChangedAt, status: before.status, closedAt: before.closedAt, by, put: {}, activityIds: [] }
+    from.timer = undefined
+    from.by = by
+    for (const v of to) if (!(v in from.put) || (many && !from.back)) from.put[v] = depth
     from.activityIds.push(...logged)
     if (after.stageId === from.stageId && after.status === from.status) {
       held.delete(id)
@@ -282,9 +299,9 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
       db.delete(activities).where(inArray(activities.id, from.activityIds)).run()
       changed('activities')
     } else {
-      from.timer = setTimeout(release, undoWindow.ms, id)
       held.set(id, from)
-      kept.keep(id, { stageId: from.stageId, status: from.status, by: from.by })
+      writeDown(id, from)
+      if (!many) countDown([id], undoWindow.ms)
     }
   }
   if (!stageMoved && !statusMoved && Object.keys(input).some(k => k !== 'position')) emit('opportunity.updated', { ...link, data: { fields: Object.keys(input) } })

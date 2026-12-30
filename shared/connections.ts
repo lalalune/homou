@@ -1,3 +1,4 @@
+import { aMonth, SIZES } from './host.ts'
 import { AI_CARDS } from './models.ts'
 
 type Entry = { key: string; name: string; /** What it gives you, in one line. */ gives: string; costs: string; /** Other words people search for. */ words: string; /** A small word next to the name. */ mark?: string; /** Folded away until it is connected. */ more?: boolean }
@@ -15,7 +16,7 @@ const LIST = [
   ] },
   { key: 'website', name: 'Hosting', about: 'Booking links, and your whole CRM online if you like.', cards: [
     { key: 'cloud', name: 'Cloudflare', gives: 'Booking links and website chat, or your whole CRM.', costs: 'Free to start', mark: 'Recommended', words: 'hosting host online server public page website booking links website chat domain opens clicks tracking unsubscribe' },
-    { key: 'vercel', name: 'Vercel', gives: 'Your whole CRM online, with its data in your Supabase.', costs: 'From $32 a month', words: 'hosting host online server domain deploy' },
+    { key: 'vercel', name: 'Vercel', gives: 'Your whole CRM online, with its data in your Supabase.', costs: `From about ${aMonth(SIZES[0].gb, 'iad1')} a month (estimate)`, words: 'hosting host online server domain deploy' },
   ] },
   // Where the data is stands under it on the page, because that changes (features/settings/data-place.tsx).
   { key: 'data', name: 'Data and backup', about: 'Your data is on this computer.', cards: [
@@ -26,12 +27,12 @@ const LIST = [
   ] },
 ] as const satisfies readonly { key: string; name: string; about: string; cards: readonly Entry[] }[]
 
-export type ConnectionKey = (typeof LIST)[number]['cards'][number]['key']
+export type ConnectionKey = (typeof LIST)[number]['cards'][number]['key'] | 'search'
 export type Connection = Entry & { key: ConnectionKey }
 export type Topic = { key: string; name: string; about: string; cards: readonly Connection[] }
 export const TOPICS: readonly Topic[] = LIST
 export const CARDS = TOPICS.flatMap(t => t.cards)
-export const CONNECTIONS = CARDS.map(c => c.key)
+export const CONNECTIONS: readonly ConnectionKey[] = [...CARDS.map(c => c.key), 'search']
 export const cardLink = (key: ConnectionKey) => `/settings/connections#${key}`
 /** Where everybody connects their own email and calendar. The card of Google only has what is there once for the whole business. */
 export const MY_ACCOUNT = '/settings/profile#connections'
@@ -49,7 +50,7 @@ export type ConnectionCard = {
   /** What it costs the way it is used now. Null: what is said about it in general. */
   costs: string | null
   /** What is not working right now, in plain words. */
-  problem: { text: string; fix?: Fix; /** What is inside the card says it too, so it is not said twice while that is open. */ inside?: boolean } | null
+  problem: { text: string; fix?: Fix; /** What is inside the card says it too, so it is not said twice while that is open. */ inside?: boolean; quiet?: boolean } | null
   /** What "Test it" does, for whoever is about to click it. */
   tries: string
   /** Accounts to choose from when there is more than one. */
@@ -63,3 +64,20 @@ export type TestStep = { title: string; state: 'waiting' | 'running' | 'ok' | 'n
 export type ConnectionTest = { kind: TestKind; state: 'running' | 'ok' | 'note' | 'failed'; startedAt: number; finishedAt: number | null; steps: TestStep[] }
 /** text and call go to the owner's own phone and cost money, so they only ever follow a click that says the price. */
 export type TestKind = 'check' | 'text' | 'call'
+
+export const PARTS = { search: 'AI search', perplexity: 'AI chat' } as const
+export function aboutPart(part: keyof typeof PARTS, message: string) {
+  const [, no, rest] = /^((?:Perplexity (?:does|did) not (?:accept|let)|Your Perplexity account (?:is|cannot))[^,]*?)\. (.*)$/.exec(message) ?? []
+  if (!no) return message
+  return `${no} for ${PARTS[part]}.${/ in$/.test(no) ? '' : ` ${rest}`}${part === 'search' ? '' : ` AI chat needs paid API credit, and free sign-up credit does not count.${no.startsWith('Your') ? '' : ' AI search is not affected by this.'}`}`
+}
+export function cardOf(cards: ConnectionCard[] | undefined, key: ConnectionKey): ConnectionCard | undefined {
+  const find = (k: ConnectionKey) => cards?.find(c => c.key === k), card = find(key)
+  if (key !== 'perplexity' || !card) return card
+  const on = (['search', 'perplexity'] as const).flatMap(part => { const c = find(part); return c && c.state !== 'off' ? { part, problem: c.problem } : [] })
+  const works = on.filter(c => !c.problem || c.problem.quiet).map(c => PARTS[c.part]), wrong = on.flatMap(c => c.problem ?? []), [first] = wrong
+  return {
+    ...card, state: on.length ? 'on' : 'off', detail: works.length ? `${works.join(' and ')} ${works.length > 1 ? 'are' : 'is'} on` : '', costs: null, tries: '', test: null,
+    problem: wrong.length < 2 ? first ?? null : { text: wrong.map(p => p.text).join(' '), fix: { label: 'See what to do' }, inside: wrong.every(p => p.inside) },
+  }
+}

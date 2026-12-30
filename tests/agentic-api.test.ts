@@ -3,16 +3,17 @@ import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { app } from '../server/app.ts'
 import { approvals, blocklist, companies, contactLocks, contacts, db, members, opportunities, pipelines, sqlite, stages, workflowPeople, workflowRuns, workflows, workflowVersions } from '../server/db/index.ts'
-import { changed, eventsSettled } from '../server/lib/bus.ts'
+import { changed, eventsSettled, runAs } from '../server/lib/bus.ts'
 import { setSetting } from '../server/lib/settings.ts'
 import { createCompany, findExistingCompanies, normalizeDomain } from '../server/services/companies.ts'
 import { createContact } from '../server/services/contacts.ts'
-import { acquireLock, releaseLock } from '../server/services/locks.ts'
-import { sendMessage } from '../server/services/messages.ts'
+import { acquireLock, CONTACT_LOCK_ERROR, releaseLock } from '../server/services/locks.ts'
+import { deliver, sendMessage } from '../server/services/messages.ts'
 import { block, digestOf, listBlocked, unblock } from '../server/services/never-email.ts'
 import { countOpportunities, createOpportunity, createPipeline, listOpportunities } from '../server/services/opportunities.ts'
 import { createToken, revokeToken } from '../server/services/tokens.ts'
 import { onAnswer, parseOooReturnDate } from '../server/workflows/answers.ts'
+import { createWorkflow } from '../server/workflows/store.ts'
 import { FIRST_ID } from '../shared/team.ts'
 
 const req = (path: string, init: RequestInit = {}, door: 'home' | 'team' = 'home') => {
@@ -96,7 +97,6 @@ describe('scale and domain lookup fixes', () => {
     const rows = await res.json() as { id: string }[]
     expect(rows.map(r => r.id)).toContain(co.id)
 
-    // Also finds rows inserted directly into SQL without a pre-populated domain column.
     const rawId = crypto.randomUUID()
     sqlite.prepare('insert into companies (id, name, website, custom, created_at, updated_at) values (?, ?, ?, ?, ?, ?)').run(rawId, 'Legacy Site Co', 'https://www.legacy-site.example.org/home', '{}', Date.now(), Date.now())
     expect(findExistingCompanies({ website: 'legacy-site.example.org' }).map(c => c.id)).toContain(rawId)
@@ -119,16 +119,13 @@ describe('personal API tokens and external approval staging', () => {
     expect(found).not.toHaveProperty('tokenHash')
     expect(found).not.toHaveProperty('token')
 
-    // Valid Bearer token works on team door without cookie, CSRF header, or TOTP (even when team_address requires 2FA!).
     setSetting('team_address', 'https://crm.example.com')
     const contactsRes = await req('/api/contacts', { headers: { authorization: `Bearer ${created.token}` } }, 'team')
     expect(contactsRes.status).toBe(200)
 
-    // Invalid Bearer token is rejected with 401.
     const badRes = await req('/api/contacts', { headers: { authorization: 'Bearer hm_live_example_invalid_token_value' } }, 'team')
     expect(badRes.status).toBe(401)
 
-    // Revoking immediately invalidates Bearer token.
     setSetting('team_address', null)
     const delRes = await req(`/api/tokens/${created.id}`, { method: 'DELETE', headers: { 'x-crm': '1' } })
     expect(delRes.status).toBe(200)
@@ -142,7 +139,6 @@ describe('personal API tokens and external approval staging', () => {
     const agentToken = createToken(FIRST_ID, { name: 'External Agent', outboundMode: 'always_ask' })
     setSetting('team_address', 'https://crm.example.com')
 
-    // Stage an approval via POST /api/ai/approvals using Bearer token.
     const stageRes = await jsonReq('POST', '/api/ai/approvals', {
       tool: 'send_email',
       input: { contactId: contact.id, subject: 'Quick question', body: 'Hello from external agent' },
@@ -155,24 +151,49 @@ describe('personal API tokens and external approval staging', () => {
     expect(staged.title).toBe('Send intro email to Taylor')
     expect(staged.contactId).toBe(contact.id)
 
-    // External agent token with always_ask CANNOT self-approve.
     const selfApproveRes = await jsonReq('POST', `/api/ai/approvals/${staged.id}/approve`, {}, { authorization: `Bearer ${agentToken.token}` }, 'team')
     expect(selfApproveRes.status).toBe(403)
     expect((await selfApproveRes.json() as { code: string }).code).toBe('approval_required')
 
-    // External agent token with always_ask CANNOT send outbound messages directly.
     const directSendRes = await jsonReq('POST', '/api/messages', { contactId: contact.id, channel: 'email', subject: 'Direct', body: 'No bypass' }, { authorization: `Bearer ${agentToken.token}` }, 'team')
     expect(directSendRes.status).toBe(403)
     expect((await directSendRes.json() as { code: string }).code).toBe('approval_required')
 
-    // Read-only scoped token refuses writes.
+    const mintTokenRes = await jsonReq('POST', '/api/tokens', { name: 'Bypass Token', outboundMode: 'follow_user' }, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(mintTokenRes.status).toBe(403)
+    expect((await mintTokenRes.json() as { code: string }).code).toBe('approval_required')
+
+    const wf = createWorkflow({ name: 'Outbound Test', graph: { triggers: [], steps: [] } })
+    const addPeopleRes = await jsonReq('POST', `/api/workflows/${wf.id}/people`, { contactIds: [contact.id] }, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(addPeopleRes.status).toBe(403)
+    expect((await addPeopleRes.json() as { code: string }).code).toBe('approval_required')
+
+    const publishRes = await jsonReq('POST', `/api/workflows/${wf.id}/publish`, {}, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(publishRes.status).toBe(403)
+    expect((await publishRes.json() as { code: string }).code).toBe('approval_required')
+
+    const retryBlockedRes = await jsonReq('POST', '/api/messages/msg-1/retry', {}, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(retryBlockedRes.status).toBe(403)
+    expect((await retryBlockedRes.json() as { code: string }).code).toBe('approval_required')
+
+    const schedBlockedRes = await jsonReq('PATCH', '/api/messages/msg-1/scheduled', { scheduledAt: Date.now() }, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(schedBlockedRes.status).toBe(403)
+    expect((await schedBlockedRes.json() as { code: string }).code).toBe('approval_required')
+
+    const actionBlockedRes = await jsonReq('POST', '/api/ai/action', { tool: 'send_email', args: { contactId: contact.id, subject: 'Hi', body: 'No' } }, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(actionBlockedRes.status).toBe(403)
+    expect((await actionBlockedRes.json() as { code: string }).code).toBe('approval_required')
+
+    const agentRunBlockedRes = await jsonReq('POST', '/api/ai/agents/agent-1/run', { contactId: contact.id }, { authorization: `Bearer ${agentToken.token}` }, 'team')
+    expect(agentRunBlockedRes.status).toBe(403)
+    expect((await agentRunBlockedRes.json() as { code: string }).code).toBe('approval_required')
+
     const readOnly = createToken(FIRST_ID, { name: 'Read Only', scopes: ['read'], outboundMode: 'follow_user' })
     const roGet = await req('/api/contacts', { headers: { authorization: `Bearer ${readOnly.token}` } }, 'team')
     expect(roGet.status).toBe(200)
     const roPost = await jsonReq('POST', '/api/contacts', { name: 'Blocked Write' }, { authorization: `Bearer ${readOnly.token}` }, 'team')
     expect(roPost.status).toBe(403)
 
-    // Human at home door approves the staged request cleanly.
     setSetting('team_address', null)
     const humanApproveRes = await jsonReq('POST', `/api/ai/approvals/${staged.id}/approve`, {})
     expect(humanApproveRes.status).toBe(200)
@@ -195,12 +216,10 @@ describe('personal API tokens and external approval staging', () => {
       const ownRes = await req(`/api/contacts/${ownContact.id}`, { headers: { authorization: `Bearer ${patToken.token}` } }, 'team')
       expect(ownRes.status).toBe(200)
 
-      // Member seeing 'own' cannot view another teammate's contact via Bearer token.
       const hiddenRes = await req(`/api/contacts/${ownerContact.id}`, { headers: { authorization: `Bearer ${patToken.token}` } }, 'team')
       expect(hiddenRes.status).toBe(404)
 
-      // Member cannot access owner-only Cloudflare sync config via Bearer token.
-      const ownerOnlyRes = await req('/api/sync/cloudflare/config', { headers: { authorization: `Bearer ${patToken.token}` } }, 'team')
+      const ownerOnlyRes = await req('/api/backups', { headers: { authorization: `Bearer ${patToken.token}` } }, 'team')
       expect(ownerOnlyRes.status).toBe(403)
 
       revokeToken(memberId, patToken.id)
@@ -221,44 +240,75 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
     expect(lock1.ownerId).toBe('agent-alpha')
     expect(lock1.fencingToken).toBe(1)
 
-    // Another owner gets 409 lease_held.
     const conflict = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ownerId: 'agent-beta', ttlSeconds: 120 })
     expect(conflict.status).toBe(409)
     expect((await conflict.json() as { code: string }).code).toBe('lease_held')
 
-    // Sending to a contact locked by another owner fails with 409.
     await expect(sendMessage({ contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Blocked by lock', ownerId: 'agent-beta' })).rejects.toMatchObject({ status: 409, code: 'lease_held' })
 
-    // Renewing works for the current owner and extends expiry.
     const renew = await jsonReq('POST', '/api/locks/renew', { targetKey: key, ownerId: 'agent-alpha', fencingToken: lock1.fencingToken, ttlSeconds: 300 })
     expect(renew.status).toBe(200)
     const renewed = await renew.json() as { expiresAt: number }
     expect(renewed.expiresAt).toBeGreaterThanOrEqual(lock1.expiresAt)
 
-    // Listing shows active lock.
     const listRes = await req(`/api/locks?targetKey=${encodeURIComponent(key)}`)
     expect(listRes.status).toBe(200)
     expect((await listRes.json() as { targetKey: string }[]).map(l => l.targetKey)).toContain(key)
 
-    // Owner holding the lock can send cleanly.
     const sent = await sendMessage({ contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Allowed for holder', ownerId: 'agent-alpha' })
     expect(sent.status).toBe('sent')
 
-    // Release and re-acquire increments fencing token monotonically.
     const rel = await jsonReq('POST', '/api/locks/release', { targetKey: key, ownerId: 'agent-alpha' })
     expect(rel.status).toBe(200)
     const lock2 = acquireLock({ targetKey: key, ownerId: 'agent-beta', ttlSeconds: 60 })
-    expect(lock2.fencingToken).toBe(1) // new row after delete starts at 1
+    expect(lock2.fencingToken).toBe(1)
     const lock3 = acquireLock({ targetKey: key, ownerId: 'agent-beta', ttlSeconds: 60 })
-    expect(lock3.fencingToken).toBe(2) // re-acquiring existing row increments monotonically
+    expect(lock3.fencingToken).toBe(2)
     releaseLock({ targetKey: key, ownerId: 'agent-beta' })
+  })
+
+  it('stops a person own automations and AI, includes ownerName, and fails planned messages with Retry until unlocked', async () => {
+    const contact = createContact({ firstName: 'Casey', lastName: 'Lock', email: 'casey-lock@example.com' })
+    const key = `contact:${contact.id}`
+
+    const planned = await sendMessage({ contactId: contact.id, channel: 'email', subject: 'Scheduled note', body: 'Planned hello', scheduledAt: Date.now() + 60_000 })
+    expect(planned.status).toBe('scheduled')
+
+    const lockRes = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ttlSeconds: 3600 })
+    expect(lockRes.status).toBe(200)
+    const lock = await lockRes.json() as { ownerId: string; ownerName: string; expiresAt: number }
+    expect(lock.ownerId).toBe(FIRST_ID)
+    expect(lock.ownerName.length).toBeGreaterThan(0)
+    expect(lock.expiresAt).toBeGreaterThan(Date.now())
+
+    await expect(runAs({ actor: 'workflow', by: FIRST_ID, depth: 0 }, () => sendMessage({ contactId: contact.id, channel: 'email', subject: 'Auto', body: 'From workflow' }))).rejects.toMatchObject({ status: 409, code: 'lease_held' })
+    await expect(runAs({ actor: 'campaign', by: FIRST_ID, depth: 0 }, () => sendMessage({ contactId: contact.id, channel: 'email', subject: 'Campaign', body: 'From campaign' }))).rejects.toMatchObject({ status: 409, code: 'lease_held' })
+    await expect(runAs({ actor: 'agent', by: FIRST_ID, depth: 0 }, () => sendMessage({ contactId: contact.id, channel: 'email', subject: 'Agent', body: 'From AI' }))).rejects.toMatchObject({ status: 409, code: 'lease_held' })
+
+    const failed = await deliver(planned.id)
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toBe(CONTACT_LOCK_ERROR)
+
+    const retryLocked = await jsonReq('POST', `/api/messages/${planned.id}/retry`, {})
+    expect(retryLocked.status).toBe(200)
+    const stillFailed = await retryLocked.json() as { status: string; error: string }
+    expect(stillFailed.status).toBe('failed')
+    expect(stillFailed.error).toBe(CONTACT_LOCK_ERROR)
+
+    const unlockRes = await jsonReq('POST', '/api/locks/release', { targetKey: key })
+    expect(unlockRes.status).toBe(200)
+
+    const retryUnlocked = await jsonReq('POST', `/api/messages/${planned.id}/retry`, {})
+    expect(retryUnlocked.status).toBe(200)
+    const sent = await retryUnlocked.json() as { status: string; error: string | null }
+    expect(sent.status).toBe('sent')
+    expect(sent.error).toBeNull()
   })
 
   it('blocks sticky SHA-256 digests even for owner sends and refuses unblocking sticky entries', async () => {
     const contact = createContact({ firstName: 'Morgan', lastName: 'Stop', email: 'morgan-stop@example.com' })
     const hash = digestOf('morgan-stop@example.com')
 
-    // Add sticky entry by SHA-256 digest only (zero plaintext PII stored!).
     const postRes = await jsonReq('POST', '/api/blocklist', { digest: hash, reason: 'competitor_conflict', sticky: true })
     expect(postRes.status).toBe(200)
     const rows = listBlocked()
@@ -268,15 +318,12 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
     expect(entry.reason).toBe('competitor_conflict')
     expect(entry.value).toBe(`sha256:${hash}`)
 
-    // Even manual by-owner sendMessage is refused because sticky = 1.
     await expect(sendMessage({ contactId: contact.id, channel: 'email', subject: 'Follow up', body: 'Should be blocked' })).rejects.toMatchObject({ status: 409, code: 'never_email' })
 
-    // Removing a sticky entry is refused with 403.
     const delRes = await req(`/api/blocklist/${entry.id}`, { method: 'DELETE', headers: { 'x-crm': '1' } })
     expect(delRes.status).toBe(403)
     expect((await delRes.json() as { code: string }).code).toBe('sticky_blocked')
 
-    // Non-sticky entry can still be removed normally.
     block(['removable@example.com'], 'manual', { sticky: false })
     const removable = listBlocked().find(r => r.value === 'removable@example.com')!
     unblock(removable.id)
@@ -305,7 +352,6 @@ describe('CSV import/export, structured SSE, inbound hooks, and non-AI OOO fallb
     const coResult = await impCompanies.json() as { added: string[]; skipped: number }
     expect(coResult.added).toHaveLength(2)
 
-    // Re-importing same company by domain skips duplicate when updateExisting is false.
     const dupRes = await jsonReq('POST', '/api/companies/import-csv', { csv: 'name,website\nNorthstar Labs Renamed,https://www.northstar.example.com/about\n', updateExisting: false })
     expect(dupRes.status).toBe(200)
     expect((await dupRes.json() as { skipped: number }).skipped).toBe(1)
@@ -360,7 +406,7 @@ describe('CSV import/export, structured SSE, inbound hooks, and non-AI OOO fallb
   })
 
   it('parses out-of-office return dates deterministically without any AI key and defers workflow turns', async () => {
-    const ref = Date.UTC(2026, 5, 10, 12, 0, 0) // 2026-06-10
+    const ref = Date.UTC(2026, 5, 10, 12, 0, 0)
     expect(parseOooReturnDate('I am out of office and will be back on 2026-07-15.', ref, 'UTC')).toBe('2026-07-15')
     expect(parseOooReturnDate('Out of the office until Monday, July 15, 2026.', ref, 'UTC')).toBe('2026-07-15')
     expect(parseOooReturnDate('Away on vacation, returning 18 July 2026.', ref, 'UTC')).toBe('2026-07-18')
@@ -368,7 +414,6 @@ describe('CSV import/export, structured SSE, inbound hooks, and non-AI OOO fallb
     expect(parseOooReturnDate('Returning Jan 5th next year.', Date.UTC(2026, 11, 20), 'UTC')).toBe('2027-01-05')
     expect(parseOooReturnDate('Out of office with no return date mentioned.', ref, 'UTC')).toBeNull()
 
-    // End-to-end check through onAnswer with NO AI provider configured.
     const contact = createContact({ firstName: 'Away', lastName: 'Person', email: 'away-ooo@example.com' })
     const wfId = crypto.randomUUID(), verId = crypto.randomUUID(), runId = crypto.randomUUID(), personId = crypto.randomUUID()
     const targetDate = new Date(Date.now() + 10 * 86_400_000)

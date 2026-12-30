@@ -168,17 +168,17 @@ export type ProjectView = Project & { pipelineCount: number; segmentCount: numbe
 export type SegmentView = Segment & { projectName: string | null; pipelineName: string | null; companyCount: number; contactCount: number; opportunityCount: number }
 export type ContactView = Contact & { name: string; companyName: string | null; tags: Tag[] }
 export type CompanyView = Company & { contactCount: number; openValueCents: number }
-export type OpportunityView = Opportunity & { contactName: string | null; contactEmail: string | null; contactPhone: string | null; companyName: string | null; stageName: string; stageColor: string; pipelineName: string }
+export type OpportunityView = Opportunity & { contactName: string | null; contactEmail: string | null; contactPhone: string | null; contactAssignedId: string | null; companyName: string | null; stageName: string; stageColor: string; pipelineName: string }
 /** `staleDays`: an open deal that sits in the stage this long is marked as stale. Null means never. */
 export type PipelineView = Pipeline & { stages: (Stage & { staleDays?: number | null })[]; /** Who of the team sees it, besides owners and admins. Left out: everybody. */ people?: string[] }
 /** `lastFailed` is only filled in by the inbox list. */
 /** `waiting`: their last message has no answer yet, not counting an automatic one. Only on a single conversation. */
 /** `campaign`: the email campaign they answered last, and what that answer means. */
 /** `stranger`: got in touch without being in the CRM, and the owner has not said yet who it is. Only on a single conversation. */
-export type ConversationView = Conversation & { contact: ContactView; lastFailed?: boolean; /** Whose the last words were, when they are not from the contact. Only with a team. */ lastMemberId?: string | null; /** In the list of who waits for an answer: since when. */ waitingSince?: number | null; waiting?: boolean; stranger?: boolean; campaign?: { id: string; name: string; personId: string; interest: Interest | null } }
+export type ConversationView = Conversation & { contact: ContactView; lastFailed?: boolean; lastOpened?: boolean; /** Whose the last words were, when they are not from the contact. Only with a team. */ lastMemberId?: string | null; /** In the list of who waits for an answer: since when. */ waitingSince?: number | null; waiting?: boolean; stranger?: boolean; campaign?: { id: string; name: string; personId: string; interest: Interest | null } }
 /** `sentBy`: the workflow or agent that wrote it, and where to see what it did. */
 /** `writer`: who wrote an email, or got it, when that is somebody else than the person whose conversation it is in. */
-export type MessageView = Message & { call: (Call & { writing?: Writing }) | null; files: FileRow[]; sentBy?: { name: string; link: string | null }; writer?: { name: string; contactId: string | null } }
+export type MessageView = Message & { call: (Call & { writing?: Writing }) | null; files: FileRow[]; openedAt?: number | null; sentBy?: { name: string; link: string | null }; writer?: { name: string; contactId: string | null } }
 export type TaskRepeat = { every: 'day' | 'weekday' | 'week' | 'month' | 'year'; n: number }
 /** `companyName`: the company it is about, or else the one the contact works for. */
 export type TaskView = Task & { contactName: string | null; companyName: string | null; opportunityName: string | null; repeat?: TaskRepeat | null }
@@ -186,6 +186,7 @@ export type NoteView = Note & { contactName: string | null }
 export type FileView = FileRow & { contactName: string | null }
 export type AppointmentView = Appointment & { contactName: string | null; /** Google can only write to somebody with an email address. */ hasEmail: boolean; calendarName: string; calendarColor: string }
 export type ActivityView = Activity & { contactName: string | null }
+export type ContactLockView = { targetKey: string; ownerId: string; ownerName: string; fencingToken: number; expiresAt: number; createdAt: number; updatedAt: number }
 
 export type AccountSettings = {
   businessName: string

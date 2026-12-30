@@ -69,7 +69,6 @@ describe('Multi-project and multi-segment support', () => {
     expect(s2Res.status).toBe(201)
     const s2 = await s2Res.json() as { id: string }
 
-    // Create companies, contacts, and opportunities scoped to projects and segments.
     const co1 = createCompany({ name: 'Tensor Foundry', website: 'https://tensor.example.com', projectId: p1.id, segmentId: s1.id })
     const co2 = createCompany({ name: 'Harbor Clinic', website: 'https://clinic.example.org', projectId: p2.id })
     const ct1 = createContact({ firstName: 'Dana', lastName: 'Kim', email: 'dana-proj@example.com', companyId: co1.id, projectId: p1.id, segmentId: s1.id })
@@ -77,13 +76,11 @@ describe('Multi-project and multi-segment support', () => {
     const opp1 = createOpportunity({ name: 'Tensor Cluster Deal', pipelineId: pipe1.id, stageId: pipe1.stages[0].id, companyId: co1.id, contactId: ct1.id, projectId: p1.id, segmentId: s1.id, valueCents: 250_000 })
     const opp2 = createOpportunity({ name: 'Harbor Annual', pipelineId: pipe2.id, stageId: pipe2.stages[0].id, companyId: co2.id, contactId: ct2.id, projectId: p2.id, valueCents: 100_000 })
 
-    // Project summary counts reflect pipelines, segments, companies, contacts, and deals.
     const p1Detail = await (await req('GET', `/api/projects/${p1.id}`)).json() as {
       pipelineCount: number; segmentCount: number; activeSegmentCount: number; companyCount: number; contactCount: number; opportunityCount: number
     }
     expect(p1Detail).toMatchObject({ pipelineCount: 1, segmentCount: 2, activeSegmentCount: 1, companyCount: 1, contactCount: 1, opportunityCount: 1 })
 
-    // Filtering companies, contacts, pipelines, and opportunities by projectId and segmentId.
     const p1Companies = await (await req('POST', '/api/companies/query', { projectId: p1.id })).json() as { rows: { id: string }[] }
     expect(p1Companies.rows.map(r => r.id)).toEqual([co1.id])
 
@@ -97,7 +94,6 @@ describe('Multi-project and multi-segment support', () => {
     expect(p1Opps.map(o => o.id)).toEqual([opp1.id])
     expect(p1Opps.map(o => o.id)).not.toContain(opp2.id)
 
-    // Ignoring a segment hides it from default GET /api/segments and reveals it with includeIgnored=true.
     const ignRes = await req('POST', `/api/segments/${s2.id}/status`, { status: 'ignored', ignoredReason: 'Long sales cycles' })
     expect(ignRes.status).toBe(200)
     expect(await ignRes.json()).toMatchObject({ status: 'ignored', ignoredReason: 'Long sales cycles' })
@@ -108,12 +104,10 @@ describe('Multi-project and multi-segment support', () => {
     const allSegments = await (await req('GET', `/api/segments?projectId=${p1.id}&includeIgnored=true`)).json() as { id: string }[]
     expect(allSegments.map(s => s.id).sort()).toEqual([s1.id, s2.id].sort())
 
-    // Restoring clears ignoredReason.
     const restoreRes = await req('POST', `/api/segments/${s2.id}/status`, { status: 'active' })
     expect(restoreRes.status).toBe(200)
     expect(await restoreRes.json()).toMatchObject({ status: 'active', ignoredReason: null })
 
-    // Deleting a segment or project leaves companies/contacts/opportunities intact (ON DELETE SET NULL).
     const delSegment = await req('DELETE', `/api/segments/${s1.id}`)
     expect(delSegment.status).toBe(200)
     expect(db.select().from(companies).where(eq(companies.id, co1.id)).get()?.segmentId).toBeNull()

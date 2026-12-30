@@ -17,5 +17,5 @@ lockRoutes.post('/renew', async c => {
 })
 lockRoutes.post('/release', async c => {
   const input = await body(c, lockReleaseInput)
-  return c.json(releaseLock({ ...input, ownerId: input.ownerId ?? visitorOf(c).person.id }))
+  return c.json(releaseLock(input))
 })

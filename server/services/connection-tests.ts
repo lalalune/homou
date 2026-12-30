@@ -5,25 +5,29 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { CONNECTIONS, MY_ACCOUNT, type ConnectionCard, type ConnectionKey, type ConnectionTest, type Fix, type TestKind } from '../../shared/connections.ts'
+import { aboutPart, CONNECTIONS, MY_ACCOUNT, type ConnectionCard, type ConnectionKey, type ConnectionTest, type Fix, type TestKind } from '../../shared/connections.ts'
 import { COMPANIES, COMPANY, type CompanyKey, type ModelId } from '../../shared/models.ts'
 import type { PhoneTexting } from '../../shared/views.ts'
+import { aMonth, nextFreeDay, SIZES, whenFree } from '../../shared/host.ts'
 import { aiSettings, assertReady, callModel, monthStart } from '../ai/client.ts'
 import { accountOf } from '../host/accounts.ts'
 import { hostOf } from '../host/index.ts'
+import { usage } from '../host/usage.ts'
 import { teamAddress } from '../lib/address.ts'
 import { isConnected, modelAt, modeOf, refreshCompany, spentBy, stateOf, stillOn } from '../ai/companies.ts'
 import { db, forgotten, knowledge } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, needs, notConnected } from '../lib/errors.ts'
+import { WORKSPACE } from '../lib/paths.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
-import { getSetting } from '../lib/settings.ts'
+import { getSetting, setQuietly } from '../lib/settings.ts'
 import { checkCloud, cloudStatus, publicPage } from '../providers/cloud.ts'
 import { askPage, cloudflare, CloudflareError, PageError, visitPage } from '../providers/cloud-setup.ts'
 import { githubStatus, listRepos, readOneFile, whoAmI } from '../providers/github.ts'
 import { accountIds, call, describeProblem, googleApp, GoogleError, inAccount, isSomebodys, mainAccount, state as googleState, teammates, teamUri, urls, usesCalendar } from '../providers/google-auth.ts'
 import { accountHealth } from '../providers/google-sync.ts'
 import { mailbox } from '../providers/google.ts'
+import { searchStatus, searchWeb, TRY_SEARCH } from '../providers/perplexity.ts'
 import { account as twilioAccount, defaultLine, getState, readyLines, readyState, reason, twilio, TwilioError, type Json, type Line } from '../providers/twilio-api.ts'
 import { whyBlocked } from '../providers/twilio-calls.ts'
 import { checkNumbers, checkTexting, health, inOrder } from '../providers/twilio-setup.ts'
@@ -31,8 +35,10 @@ import { outcome, sending } from '../providers/twilio.ts'
 import { access, link } from '../sync/state.ts'
 import { download, readRows, removeObjects, rpc, SupabaseError, upload, type About } from '../sync/supabase.ts'
 import { TABLES } from '../sync/tables.ts'
+import { notify } from './activity.ts'
 import { TRY } from './booking.ts'
 import { lineCalls } from './call-list.ts'
+import { owners } from './phone-numbers.ts'
 import { assertCarriersTake, noteCarrier, textingOf as textingNow } from './registration.ts'
 import { status as supabaseStatus, syncByHand } from './sync.ts'
 import { anybody, isDeleted } from './trash.ts'
@@ -100,7 +106,7 @@ async function explain(err: unknown): Promise<{ text: string; fix?: Fix }> {
     return offline ? { text: 'Supabase could not be reached. Check your internet connection.' } : problem ? { text: problem.message, fix: supabaseFix(problem) } : { text: `Supabase said: ${err.message}` }
   }
   if (err instanceof CloudflareError) return { text: err.message, ...(['token', 'permission'].includes(err.kind) && { fix: { label: 'Make a new token', url: cloudStatus().tokenUrl } }) }
-  if (err instanceof PageError) return { text: err.status === 429 ? 'Cloudflare\'s free limit for today is used up. It starts again at midnight UTC.' : `${err.message}.` }
+  if (err instanceof PageError) return { text: err.status === 429 ? `Cloudflare's free limit for today is used up. It starts again ${whenFree()}.` : `${err.message}.` }
   if (err instanceof TwilioError) return { text: err.message, fix: { label: 'Open Twilio', url: TWILIO } }
   if (err instanceof AppError) return { text: err.message, ...(err.code === 'not_registered' && { fix: { label: 'See your registration', url: (err.data as { link: string }).link } }) }
   console.error('[connection test]', err)
@@ -121,7 +127,7 @@ const many = (n: number, one: string) => `${n.toLocaleString('en-US')} ${one}${n
 
 /** The same for every AI company. */
 const everyAi = <T>(make: (company: CompanyKey) => T) => Object.fromEntries(COMPANIES.map(c => [c, make(c)])) as Record<CompanyKey, T>
-const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, phone, cloud, vercel, github }
+const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, phone, cloud, vercel, github, search }
 
 function ai(company: CompanyKey): Check[] {
   const { name } = COMPANY[company], model = (tier: 'fast' | 'smart') => modelAt(company, tier) as ModelId, timeoutMs = company === 'ollama' ? 300_000 : undefined
@@ -157,7 +163,7 @@ function supabase(): Check[] {
   const word = randomUUID(), file = `connection-test-${word}.txt`, made = { row: false, file: false }
   // The same function and the same key as for everything else that goes up.
   const push = (what: { put?: Json; drop?: Json }) => rpc<{ epoch?: string; behind?: unknown[] }>(to!, 'sync_push', { device: l.device, epoch: l.epoch, base: link()!.after, no: link()!.pushNo, put: what.put ? [{ t: 'settings', rows: [what.put] }] : [], drop: what.drop ? [{ t: 'settings', rows: [what.drop] }] : [] })
-  const find = async () => (await readRows<{ key: string; value: { word?: string } | null }>(to!, 'settings', `select=key,value&key=eq.${TRY_ROW}`)).find(r => r.key === TRY_ROW)
+  const find = async () => (await readRows<{ key: string; value: { word?: string } | null }>(to!, 'settings', ['key', 'value'], { key: TRY_ROW })).find(r => r.key === TRY_ROW)
   const drop = async () => { await push({ drop: { key: TRY_ROW, _at: Date.now() + l.offset + 1 } }); made.row = !!await find(); return !made.row }
   return [
     { title: 'Getting in', run: async () => {
@@ -165,10 +171,10 @@ function supabase(): Check[] {
       if (!to || problem?.fix === 'choose') throw new Stuck(problem!.message, supabaseFix(problem!))
       const about = await rpc<About>(to, 'sync_about', undefined)
       if (about.epoch !== l.epoch) throw new Stuck('Another computer put its own data in this project.', { label: 'Choose which to keep' })
-      return `Connected to ${l.name}`
+      return WORKSPACE ? 'Connected' : `Connected to ${l.name}`
     } },
     { title: 'The tables', run: async () => {
-      const there = new Set((await readRows<{ name: string }>(to!, '_tables', 'select=name')).map(t => t.name)), missing = TABLES.filter(t => !there.has(t.name)).map(t => t.name)
+      const there = new Set((await readRows<{ name: string }>(to!, '_tables', ['name'])).map(t => t.name)), missing = TABLES.filter(t => !there.has(t.name)).map(t => t.name)
       if (missing.length) throw new Stuck(`Missing: ${missing.join(', ')}. Start the CRM again, and it adds them by itself.`)
       return `All ${TABLES.length} of them`
     } },
@@ -205,7 +211,7 @@ function supabase(): Check[] {
     } },
   ]
 }
-const supabaseFix = (p: { fix: string | null; url?: string }): Fix | undefined => (p.fix === 'open' ? { label: 'Open Supabase', url: p.url } : p.fix === 'token' ? { label: 'Paste a new token' } : p.fix === 'choose' ? { label: 'Choose which to keep' } : undefined)
+const supabaseFix = (p: { fix: string | null; url?: string }): Fix | undefined => (p.fix === 'open' ? { label: 'Open Supabase', url: p.url } : p.fix === 'token' ? { label: 'Paste a new token' } : p.fix === 'choose' ? { label: 'Choose which to keep' } : p.fix === 'first' ? { label: 'See what to do' } : undefined)
 
 /** Every account but those of teammates, which only they look after. */
 const ours = () => { const theirs = teammates(); return accountIds().filter(id => !theirs.has(id)) }
@@ -256,7 +262,7 @@ function google(account = mainAccount()): Check[] {
   }) }))
 }
 /** Everything Google wants done is a page there or a new sign-in. */
-const googleFix = ({ message, fix }: ReturnType<typeof describeProblem>): { text: string; fix?: Fix } => ({ text: message, fix: fix === 'sign_in' ? { label: 'Sign in again' } : fix ?? undefined })
+const googleFix = ({ message, fix, quiet }: ReturnType<typeof describeProblem>): { text: string; fix?: Fix; quiet?: boolean } => ({ text: message, quiet, fix: fix === 'sign_in' ? { label: 'Sign in again' } : fix ?? undefined })
 
 const TWILIO = 'https://1console.twilio.com', LOW_BALANCE = 5
 /** Whether carriers take texts from a number, as its registration here tells it. Undefined while nobody has looked. */
@@ -318,7 +324,7 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
       const mark = `test ${randomUUID()}`
       sending.add(mark)
       try {
-        sid = (await twilio(s, 'POST', `${twilioAccount(s)}/Messages.json`, { From: line.number, To: to, Body: 'Test from your CRM. Texting works, no need to answer.' })).sid
+        sid = (await twilio(s, 'POST', `${twilioAccount(s)}/Messages.json`, { From: line.number, To: to, Body: 'Test from your CRM. Texting works, no need to reply.' })).sid
         db.insert(forgotten).values({ sid }).onConflictDoNothing().run()
       } finally { sending.delete(mark) }
       return `Handed to Twilio from ${formatPhone(line.number)}`
@@ -349,7 +355,7 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
 
 function cloud(): Check[] {
   const p = publicPage()
-  if (!p) { if (process.env.CRM_HOST === 'cloudflare') return [online()]; throw needs('cloud') }
+  if (!p) { if (process.env.CRM_HOST === 'cloudflare' && !WORKSPACE) return [online()]; throw needs('cloud') }
   const token = `test${randomUUID().replaceAll('-', '')}`, d1 = `/accounts/${p.accountId}/d1/database/${p.databaseId}/query`
   let used = false
   return [
@@ -359,7 +365,7 @@ function cloud(): Check[] {
       if (!res.ok) throw new PageError(res.status)
       return p.url.replace('https://', '')
     } },
-    { title: 'Counting an open', run: async () => {
+    { title: 'Tracking an open', run: async () => {
       used = true
       const seen = await visitPage(p, `/o/${token}.gif`)
       if (!seen.ok) throw new PageError(seen.status)
@@ -431,10 +437,15 @@ function github(): Check[] {
   ]
 }
 
+function search(): Check[] {
+  if (!searchStatus()) throw needs('search')
+  return [{ title: 'Searching the web', run: async () => { const { found, usd } = await searchWeb(TRY_SEARCH); return `Found ${many(found.length, 'page')}. That cost $${usd}` } }]
+}
+
 // ---- How it is going ----
 
-type Now = Pick<ConnectionCard, 'state' | 'detail' | 'next'> & { costs?: string; problem?: ConnectionCard['problem']; accounts?: ConnectionCard['accounts'] }
-const OFF: Now = { state: 'off', detail: '' }
+type Now = Pick<ConnectionCard, 'state' | 'detail' | 'next'> & { costs?: string | null; problem?: ConnectionCard['problem']; accounts?: ConnectionCard['accounts'] }
+const OFF: Now = { state: 'off', detail: '' }, HOUR = 3_600_000
 const day = (ms: number) => new Date(ms).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
 const clock = (ms: number) => `${day(ms) === day(Date.now()) ? 'today' : `on ${day(ms)}`} at ${new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
 function aiNow(company: CompanyKey): Now {
@@ -444,18 +455,29 @@ function aiNow(company: CompanyKey): Now {
   const costs = mode === 'signin' ? `Nothing on top of your ${name} plan` : mode === 'local' ? 'Free' : `$${(spentBy(monthStart())[company] ?? 0).toFixed(2)} this month`
   const at = { state: 'on' as const, detail: `${how}${paused ? ', paused' : ''}`, costs }, now = stillOn(problem)
   if (paused) return at
-  if (now) return { ...at, problem: { text: `${now.message}${now.until ? ` It works again ${clock(now.until)}.` : ''}`, fix: { label: 'See what to do' }, inside: true } }
+  if (now) return { ...at, problem: { text: `${company === 'perplexity' ? aboutPart(company, now.message) : now.message}${now.until ? ` It works again ${clock(now.until)}.` : ''}`, fix: { label: 'See what to do' }, inside: true, quiet: ['offline', 'overloaded'].includes(now.code) || (now.until ?? Infinity) < Date.now() + HOUR } }
   try { assertReady({ model: modelAt(company, 'smart') ?? undefined }) } catch (err) { if (err instanceof AppError) return { ...at, problem: { text: err.message, ...(err.code === 'ai_limit' && { fix: { label: 'Change the limit', url: '/settings/ai' } }) } }; throw err }
   return at
+}
+function nearlyUsedUp(): ConnectionCard['problem'] {
+  const now = usage()
+  return now && now.share >= 0.8 ? { text: `Your CRM has nearly used up what Cloudflare gives away for free in a day. If it runs out, your CRM stops, and starts again ${whenFree(now.until).replace('tomorrow ', '')}. The plan "Workers Paid", for $5 a month, has no daily limit.`, fix: { label: 'Open Cloudflare', url: 'https://dash.cloudflare.com/?to=/:account/workers-and-pages' } } : null
+}
+export function watchFreeDay() {
+  const problem = nearlyUsedUp(), said = getSetting<number>('cloud_free_day') || 0, day = problem ? nextFreeDay() : 0
+  if (day === said) return
+  setQuietly('cloud_free_day', day)
+  if (problem) notify('Your CRM may stop for today', { body: problem.text, to: owners(), link: '/settings/connections#cloud' })
+  changed('host')
 }
 /** What is so right now, from what the CRM knows already. Asks nobody, so it is there at once. */
 const NOW: Record<ConnectionKey, () => Now> = {
   ...everyAi(company => () => aiNow(company)),
   supabase: () => {
     const { project, phase, problem, refused, work, offline } = supabaseStatus()
-    if (!project) return OFF
+    if (!project) return problem ? { ...OFF, problem: { text: problem.message, fix: supabaseFix(problem), inside: true, quiet: true } } : OFF
     const at = { state: phase === 'live' || problem ? 'on' as const : 'busy' as const, detail: `${project.name}${offline ? ', not reachable right now' : ''}` }
-    if (problem) return { ...at, problem: { text: problem.message, fix: supabaseFix(problem), inside: true } }
+    if (problem) return { ...at, problem: { text: problem.message, fix: supabaseFix(problem), inside: true, quiet: problem.quiet } }
     if (work.state === 'nobody') return { ...at, problem: { text: `Nothing is sent and no automation runs right now. ${work.computer ?? 'The other computer'} does that, and is off or offline.`, fix: { label: 'See what to do' }, inside: true } }
     return refused.length ? { ...at, problem: { text: `Supabase did not take ${many(refused.length, 'record')}. They are safe on this computer.`, fix: { label: 'See which' }, inside: true } } : at
   },
@@ -463,40 +485,47 @@ const NOW: Record<ConnectionKey, () => Now> = {
     const ids = ours(), main = mainAccount(), accounts = ids.map(id => ({ id, name: inAccount(id, googleState).email ?? 'Google account' })).sort((a, b) => Number(b.id === main) - Number(a.id === main))
     if (!ids.length) return googleApp()?.secret ? { state: 'started', detail: 'The Google app is ready. Your own account is still missing.' } : OFF
     // Publishing the app is for this card. What only one account needs is solved where that one stands.
-    const bad = accounts.flatMap(a => { const { problem, endsAt } = accountHealth(a.id); return problem ? [{ ...a, inside: !isSomebodys(a.id), ...inAccount(a.id, () => googleFix(problem)) }] : endsAt ? [{ ...a, inside: true, text: `Google signs it out on ${day(endsAt)}, because your Google app is not published yet.`, fix: { label: 'See what to do' } as Fix }] : [] })
+    const bad = accounts.flatMap(a => { const { problem, endsAt } = accountHealth(a.id); return problem ? [{ ...a, inside: !isSomebodys(a.id), ...inAccount(a.id, () => googleFix(problem)) }] : endsAt ? [{ ...a, inside: true, text: `Google signs it out on ${day(endsAt)}, because your Google app is not published yet.`, fix: { label: 'See what to do' } as Fix, quiet: endsAt > Date.now() + 48 * HOUR }] : [] }).filter((a, _, all) => !a.quiet || all.every(b => b.quiet))
     const [first] = bad, inside = bad.every(a => a.inside), who = ids.length > 1 ? `${first?.name}: ` : '', moved = process.env.CRM_HOST && googleApp()?.secret && teamUri()?.works === false
     return {
       state: 'on', detail: `${accounts[0].name}${ids.length > 1 ? ` and ${ids.length - 1} more` : ''}`, accounts,
       problem: !googleApp()?.secret ? { text: 'Your account is here, but your Google app has no secret any more. Email and calendar wait until you paste a new one.', fix: { label: 'See what to do' }, inside: true }
-        : first ? { text: `${who}${first.text}${bad.length > 1 ? ` ${bad.length - 1} more ${bad.length === 2 ? 'account needs' : 'accounts need'} you too.` : ''}`, fix: bad.length > 1 ? { label: 'See all of them', ...(!inside && { url: bad.every(a => isSomebodys(a.id)) ? MY_ACCOUNT : '/workflows?tab=mailboxes' }) } : first.fix?.label === 'Sign in again' ? { ...first.fix, account: { id: first.id, email: first.name } } : first.fix, inside }
-        : moved ? { text: 'Google does not know the new address of your CRM yet. Until you add it there, no other account can be connected.', fix: { label: 'See what to do' }, inside: true } : null,
+        : first ? { text: `${who}${first.text}${bad.length > 1 ? ` ${bad.length - 1} more ${bad.length === 2 ? 'account needs' : 'accounts need'} you too.` : ''}`, fix: bad.length > 1 ? { label: 'See all of them', ...(!inside && { url: bad.every(a => isSomebodys(a.id)) ? MY_ACCOUNT : '/workflows?tab=mailboxes' }) } : first.fix?.label === 'Sign in again' ? { ...first.fix, account: { id: first.id, email: first.name } } : first.fix, inside, quiet: first.quiet }
+        : moved ? { text: 'Google does not know the new address of your CRM yet. Until you add it there, no other account can be connected.', fix: { label: 'See what to do' }, inside: true, quiet: true } : null,
     }
   },
   phone: () => {
     const s = getState(), lines = inOrder(s), [main] = lines, see: Fix = { label: 'See what to do', url: '/settings/phone' }
     if (!s) return OFF
-    if (!main) return { state: 'started', detail: `${s.accountName}. Now it needs a number.`, next: { label: 'Get a number', url: '/settings/phone' }, problem: health.problem ? { text: health.problem, inside: true } : null }
+    if (!main) return { state: 'started', detail: `${s.accountName}. Now it needs a number.`, next: { label: 'Get a number', url: '/settings/phone' }, problem: health.problem ? { text: health.problem, inside: true, quiet: !health.needsKey } : null }
     const at = { state: 'on' as const, detail: `${formatPhone(main.number)}${lines.length > 1 ? ` and ${lines.length - 1} more` : ''}` }, [lost] = strayed(lines)
-    if (health.problem || lost) return { ...at, problem: { text: health.problem ?? lost, fix: health.needsKey ? { label: 'Connect again' } : lost ? see : undefined, inside: !!health.problem } }
-    const silent = lines.find(l => ['missing', 'refused'].includes(textingOf(l)?.state ?? '')), why = silent && textingOf(silent)!
-    return { ...at, problem: silent ? { text: `Texts from ${formatPhone(silent.number)} do not get through yet. ${why!.message}`, fix: why!.link?.startsWith('/') ? { ...see, url: why!.link } : see } : null }
+    if (health.problem || lost) return { ...at, problem: { text: health.problem ?? lost, fix: health.needsKey ? { label: 'Connect again' } : lost ? see : undefined, inside: !!health.problem, quiet: !!health.problem && !health.needsKey } }
+    const silent = lines.find(l => textingOf(l)?.state === 'refused') ?? lines.find(l => textingOf(l)?.state === 'missing'), why = silent && textingOf(silent)!
+    return { ...at, problem: silent ? { text: `Texts from ${formatPhone(silent.number)} do not get through yet. ${why!.message}`, fix: why!.link?.startsWith('/') ? { ...see, url: why!.link } : see, quiet: why!.state === 'missing' } : null }
   },
   vercel: () => {
-    if (process.env.CRM_HOST === 'vercel') return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}` }
-    const at = accountOf('vercel')
-    return !at ? OFF : { state: 'on', detail: `${at.name}. Your CRM still runs on this computer.`, problem: supabaseStatus().project ? null : { text: 'Vercel has no database, so Homou keeps your data in your own Supabase. Connect Supabase to host here.', fix: { label: 'Connect Supabase', url: '/settings/connections#supabase' } } }
+    const { card, memory } = hostOf('vercel')
+    if (process.env.CRM_HOST === 'vercel') { const has = memory?.own(); return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}`, costs: has && `About ${aMonth(has.gb, has.region)} a month (estimate)` } }
+    const at = accountOf('vercel'), region = card.memory?.region, costs = region && `From about ${aMonth(SIZES[0].gb, region)} a month (estimate)`
+    return !at ? { ...OFF, costs } : { state: 'on', costs, detail: `${at.name}. Your CRM still runs on this computer.`, problem: supabaseStatus().project ? null : { text: 'Vercel has no database, so Homou keeps your data in your own Supabase. Connect Supabase to host here.', fix: { label: 'Connect Supabase', url: '/settings/connections#supabase' }, quiet: true } }
   },
   cloud: () => {
-    if (process.env.CRM_HOST === 'cloudflare') return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}` }
+    if (process.env.CRM_HOST === 'cloudflare' && (!WORKSPACE || cloudStatus().connected)) return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}`, problem: nearlyUsedUp() }
     const { connected, url, starting, problem, needsToken } = cloudStatus(), detail = url?.replace('https://', '') ?? ''
     if (!connected) return OFF
-    return { state: starting ? 'busy' : 'on', detail: starting ? 'A new address takes a few minutes until it works everywhere' : detail, problem: problem ? { text: problem, ...(needsToken && { fix: { label: 'Paste a new token' } }), inside: true } : null }
+    return { state: starting ? 'busy' : 'on', detail: starting ? 'A new address takes a few minutes until it works everywhere' : detail, problem: problem ? { text: problem, ...(needsToken && { fix: { label: 'Paste a new token' } }), inside: true, quiet: !needsToken } : null }
   },
   github: () => {
     const { connected, login, viaMac } = githubStatus()
     if (!connected) return OFF
     const broken = db.select().from(knowledge).where(and(eq(knowledge.kind, 'repo'), eq(knowledge.status, 'failed'), eq(knowledge.enabled, true))).all()
-    return { state: 'on', detail: `${login}${viaMac ? ', through this computer' : ''}`, problem: broken.length ? { text: `${broken[0].config.repo ?? broken[0].title} could not be read. ${broken[0].error ?? ''}`.trim(), fix: { label: 'See your sources', url: '/settings/knowledge' } } : null }
+    return { state: 'on', detail: `${login}${viaMac ? ', through this computer' : ''}`, problem: broken.length ? { text: `${broken[0].config.repo ?? broken[0].title} could not be read. ${broken[0].error ?? ''}`.trim(), fix: { label: 'See your sources', url: '/settings/knowledge' }, quiet: !/sign-in|signed in/.test(broken[0].error ?? '') } : null }
+  },
+  search: () => {
+    const now = searchStatus()
+    if (!now) return OFF
+    const { keyHint, trouble } = now
+    return { state: 'on', detail: `API key ending in ${keyHint}`, problem: trouble && { text: aboutPart('search', trouble.message), inside: true, fix: trouble.code === 'search_credit' ? { label: 'Add credit', url: COMPANY.perplexity.billingUrl! } : { label: 'Paste a new key' } } }
   },
 }
 const triesAi = (company: CompanyKey) => {
@@ -508,9 +537,10 @@ const TRIES = (key: ConnectionKey) => ({
   supabase: 'Writes a record and a file, reads both back and deletes them. Costs nothing.',
   google: 'Sends yourself an email, adds an event to your calendar and takes both away again. Costs nothing.',
   phone: 'Looks at your numbers, at what answers your calls and at your balance. Costs nothing and rings nobody.',
-  cloud: 'Opens your page, counts a test open, books a time and cancels it. Costs nothing.',
+  cloud: 'Opens your page, tracks a test open, books a time and cancels it. Costs nothing.',
   vercel: 'Looks whether Vercel still accepts the saved token. Costs nothing.',
   github: 'Reads one file. It can never change anything.',
+  search: 'Does one quick search. Costs a tenth of a cent.',
 })[key]
 
 export function connectionCards(): ConnectionCard[] {

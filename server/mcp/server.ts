@@ -32,7 +32,6 @@ export type McpRuntime = {
   listRoutes: () => { method: string; path: string }[]
 }
 
-/** Handles one JSON-RPC 2.0 MCP message. Returns null for notifications that expect no reply. */
 export async function handleMcpRequest(raw: unknown, runtime: McpRuntime): Promise<JsonRpcResponse | null> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return err(null, -32600, 'Invalid request')
   const req = raw as Partial<JsonRpcRequest>
@@ -99,7 +98,6 @@ export async function handleMcpRequest(raw: unknown, runtime: McpRuntime): Promi
   }
 }
 
-/** Handles a single JSON-RPC request or a batch array. */
 export async function handleMcpPayload(payload: unknown, runtime: McpRuntime): Promise<JsonRpcResponse | JsonRpcResponse[] | null> {
   if (Array.isArray(payload)) {
     if (!payload.length) return err(null, -32600, 'Empty batch')
@@ -109,7 +107,6 @@ export async function handleMcpPayload(payload: unknown, runtime: McpRuntime): P
   return handleMcpRequest(payload, runtime)
 }
 
-/** Builds a ready-to-paste client config snippet for common MCP hosts. */
 export function buildConnectConfig(client: string, opts: { url?: string; token?: string } = {}) {
   const url = (opts.url || `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`).replace(/\/+$/, '')
   const token = opts.token || '<your-hm_live-token>'

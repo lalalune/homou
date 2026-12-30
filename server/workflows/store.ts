@@ -12,6 +12,7 @@ import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
+import { listAccounts } from '../services/accounts.ts'
 import { listAppointments, listCalendars } from '../services/calendars.ts'
 import { listResults } from '../services/call-results.ts'
 import { statsByWorkflow } from '../services/email-report.ts'
@@ -28,14 +29,14 @@ import { sections } from '../services/step-sections.ts'
 import { listTags } from '../services/tags.ts'
 import { companyFields, contactFields, opportunityFields } from '../../shared/fields.ts'
 import { dealAgain } from './boxes.ts'
-import { checkWorkflow } from './check.ts'
+import { borrowsAccounts, checkWorkflow } from './check.ts'
 import { checkClock } from './clock.ts'
 import { advance, insertRun, stopRuns } from './engine.ts'
 import { locate } from './graph.ts'
 import { moveAll, rewait } from './live.ts'
 import { aheadOf, outlook } from './outlook.ts'
 import { checkDomains, resumeHoles } from './people.ts'
-import { getVersion, getWorkflow, runWithLogs, stepName } from './runs.ts'
+import { getVersion, getWorkflow, runWithLogs, setWorkflow, stepName } from './runs.ts'
 import { PERSON_STATUS, REACHED } from './status.ts'
 import { dripKey } from './steps.ts'
 import { keepers } from './team.ts'
@@ -49,13 +50,13 @@ const step: z.ZodType<WorkflowStep> = z.lazy(() => z.object({
 })) as z.ZodType<WorkflowStep>
 const graph = z.object({ triggers: z.array(z.object({ id, type: id, config, filters: conditionGroup.optional() })).max(50), steps: z.array(step).max(500) }) as unknown as z.ZodType<WorkflowGraph>
 export const workflowInput = z.object({
-  name: z.string().trim().min(1, 'Give it a name').max(200), description: z.string().max(2_000).nullish(), graph,
+  name: z.string().trim().min(1, 'Give it a name').max(200), description: z.string().max(2_000).nullish(), folder: z.string().trim().max(80).nullish(), graph,
   settings: settingsPatchInput, wordingsOff: z.array(z.string().max(130)).max(1_000), list: z.literal(true),
   /** What it looked like when it was opened. When somebody else saved the steps since, nothing is saved. */
   openedAt: z.number().int().min(0),
 }).partial()
 /** `list`: it starts with what fits emails to a list of people. */
-export type WorkflowInput = { name: string; description?: string | null; graph?: WorkflowGraph; settings?: SettingsPatch; wordingsOff?: string[]; list?: true; openedAt?: number }
+export type WorkflowInput = { name: string; description?: string | null; folder?: string | null; graph?: WorkflowGraph; settings?: SettingsPatch; wordingsOff?: string[]; list?: true; openedAt?: number }
 
 // ---- Workflows ----
 
@@ -80,7 +81,6 @@ export function listSummaries(one?: string): WorkflowSummary[] {
     }
   })
 }
-/** The first "Answered" on its Stats tab, which is about the emails when there is nothing else in it. Null: it writes to nobody, or nobody was reached yet. */
 function shareAnswered(w: Workflow, e: EmailStats | undefined, answers: number, reached: number) {
   const { emails, texts, calls, tasks, other } = sections(w.draft)
   if (emails.length && ![...texts, ...calls, ...tasks, ...other].length) return e?.contacted ? e.replied / e.contacted : null
@@ -132,14 +132,14 @@ export function createWorkflow(input: WorkflowInput, was?: Workflow): Workflow {
   const settings = merged(input.list ? forAList() : DEFAULT_WORKFLOW_SETTINGS, input.settings ?? {}), draft = input.graph ?? { triggers: [], steps: [] }
   assertShares(settings)
   assertOurs({ draft, settings }, was)
-  const row = db.insert(workflows).values({ memberId: currentActor().by, name: input.name, description: input.description, draft, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
+  const row = db.insert(workflows).values({ memberId: currentActor().by, name: input.name, description: input.description, folder: input.folder || null, draft, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
   openLists(draft)
   changed('workflows', 'tags', 'mailboxes')
   return row
 }
 const rhythm = ({ sending: s }: WorkflowSettings) => (s ? JSON.stringify([s.windows, s.timezone, s.startDate, s.endDate]) : null)
 /** `graph` is the draft. Settings and switched-off wordings count at once, for everyone who is in it. */
-export function saveWorkflow(id: string, { graph, settings: change, list: _list, openedAt, ...input }: Partial<WorkflowInput>): Workflow {
+export function saveWorkflow(id: string, { graph, settings: change, list: _list, openedAt, folder, ...input }: Partial<WorkflowInput>): Workflow {
   const before = getWorkflow(id), settings = change && merged(before.settings, change), { by } = currentActor(), now = Date.now()
   if (graph && openedAt && by && before.editedId && before.editedId !== by && (before.editedAt ?? 0) > openedAt) {
     const data: Stale = { by: nameOf(before.editedId), at: before.editedAt! }
@@ -152,6 +152,7 @@ export function saveWorkflow(id: string, { graph, settings: change, list: _list,
   }
   const patch = Object.fromEntries(Object.entries({ ...input, draft: graph, settings, ...(graph && by && { editedId: by, editedAt: now, updatedAt: now }) }).filter(([, v]) => v !== undefined))
   if (Object.keys(patch).length) db.update(workflows).set(patch).where(eq(workflows.id, id)).run()
+  if (folder !== undefined) setWorkflow(id, { folder: folder || null })
   if (graph) openLists(graph)
   if (settings) {
     if (rhythm(settings) !== rhythm(before.settings)) rewait(id)
@@ -161,12 +162,11 @@ export function saveWorkflow(id: string, { graph, settings: change, list: _list,
   return getWorkflow(id)
 }
 export function duplicateWorkflow(id: string) {
-  const was = getWorkflow(id), { name, description, draft, settings, wordingsOff } = was
-  return createWorkflow({ name: `${name} copy`.slice(0, 200), description, graph: draft, settings: { ...settings, sending: settings.sending && { ...settings.sending, startDate: null, endDate: null } }, wordingsOff }, was)
+  const was = getWorkflow(id), { name, description, folder, draft, settings, wordingsOff } = was
+  return createWorkflow({ name: `${name} copy`.slice(0, 200), description, folder, graph: draft, settings: { ...settings, sending: settings.sending && { ...settings.sending, startDate: null, endDate: null } }, wordingsOff }, was)
 }
 
-/** How the reason starts when too many emails came back, and since when they count after the owner carried on anyway. */
-export const BOUNCES = 'Too many emails came back', BOUNCES_FROM = 'campaign_bounces_from'
+export const BOUNCES = 'Too many emails bounced', BOUNCES_FROM = 'campaign_bounces_from'
 /**
  * Turn on, carry on and make changes live. `practice`: nothing leaves this computer. Left out, it stays the way it is. `people`: whether the ones in it
  * get the changes too. `finished`: also the ones who went through to the end.
@@ -184,8 +184,7 @@ export function publish(id: string, how: PublishInput = {}): Workflow {
   if (w.status === 'published') checkClock()
   db.transaction(() => {
     if (w.practice && !practice) forgetPractice(w)
-    // Whoever carries on after that has looked at it, so what came back before counts neither for it nor for its mailboxes.
-    if (w.pausedReason?.startsWith(BOUNCES)) { setSetting(BOUNCES_FROM, { ...getSetting<Record<string, number>>(BOUNCES_FROM), [id]: Date.now() }); forgiveBounces(boxesOf(w.settings.email, listMailboxes())) }
+    if (/^Too many emails (bounced|came back)/.test(w.pausedReason ?? '')) { setSetting(BOUNCES_FROM, { ...getSetting<Record<string, number>>(BOUNCES_FROM), [id]: Date.now() }); forgiveBounces(boxesOf(w.settings.email, listMailboxes())) }
     let { versionId } = w
     if (!isLive(w)) {
       const last = db.select({ n: sql<number>`coalesce(max(${workflowVersions.version}), 0)` }).from(workflowVersions).where(eq(workflowVersions.workflowId, id)).get()!.n
@@ -254,7 +253,7 @@ export function deletedThings(g: WorkflowGraph): Problem[] {
   const paths = new Set([...contactFields(all), ...companyFields(all), ...opportunityFields(all)].map(f => f.path))
   const known: Partial<Record<ConfigField['input'], Set<string>>> = {
     tags: ids(tags), pipeline: ids(pipelines), stage: ids(pipelines.flatMap(p => p.stages)), calendar: ids(listCalendars()), workflow: ids(listWorkflows()), agent: ids(db.select({ id: agents.id }).from(agents).all()),
-    smart_list: ids(asCrm(() => listSmartLists('contact'))), files: ids(listFiles()), custom_value: new Set(listValues().map(v => v.key)), date_field: paths, fields: paths, field_values: paths, extract_fields: paths, call_results: ids(listResults().filter(r => !r.gone)),
+    smart_list: ids(asCrm(() => listSmartLists('contact'))), files: ids(listFiles()), custom_value: new Set(listValues().map(v => v.key)), date_field: paths, fields: paths, field_values: paths, extract_fields: paths, call_results: ids(listResults().filter(r => !r.gone)), accounts: ids(listAccounts()),
   }
   const check = (item: WorkflowTrigger | WorkflowStep, name: string, fields: ConfigField[], at: Pick<Problem, 'stepId' | 'triggerId'>) => {
     for (const f of fields) {
@@ -289,9 +288,11 @@ export function startTest(workflowId: string, contactId: string, stepId?: string
   if (!w.draft.steps.length) throw new AppError('Add at least one step first')
   const only = stepId ? locate(w.draft, stepId)?.step : null
   if (stepId && !only) throw notFound('Step')
+  const graph = only ? { ...w.draft, steps: [{ ...only, disabled: false, branches: only.branches?.map(b => ({ ...b, steps: [] })) }] } : w.draft
+  if (borrowsAccounts(graph)) throw new AppError('Only an owner can try an automation that uses signed-in accounts', { status: 403, code: 'no_right' })
   // Version 0 is never live. Old ones go, along with their test runs.
   db.delete(workflowVersions).where(and(eq(workflowVersions.workflowId, workflowId), eq(workflowVersions.version, 0), lt(workflowVersions.createdAt, Date.now() - 86_400_000))).run()
-  const version = db.insert(workflowVersions).values({ workflowId, version: 0, graph: only ? { ...w.draft, steps: [{ ...only, disabled: false, branches: only.branches?.map(b => ({ ...b, steps: [] })) }] } : w.draft, settings: w.settings }).returning().get()
+  const version = db.insert(workflowVersions).values({ workflowId, version: 0, graph, settings: w.settings }).returning().get()
   // Stands in for what the trigger would have brought along.
   const brings = new Set(w.draft.triggers.flatMap(t => triggerDef(t.type)?.scopes ?? []))
   const deals = brings.has('opportunity') ? listOpportunities({ contactId }).sort((a, b) => b.createdAt - a.createdAt) : []

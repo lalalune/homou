@@ -1,4 +1,4 @@
-import { escape, forwardEdgeEvent, getDoc, page, signed, tooMany, type Ctx, type Env } from './store.ts'
+import { escape, getDoc, page, signed, tooMany, type Ctx, type Env } from './store.ts'
 
 const TOKEN = /^[\w-]{12,40}$/
 /** One email can only leave this many marks before the CRM comes to collect them, and all emails together only so many. */
@@ -36,7 +36,7 @@ export async function click(request: Request, env: Env, ctx: Ctx, token: string,
   return new Response(null, { status: 302, headers: { location: new URL(url).href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex' } })
 }
 
-export async function unsubscribe(request: Request, env: Env, ctx: Ctx, token: string) {
+export async function unsubscribe(request: Request, env: Env, token: string) {
   if (!TOKEN.test(token)) return page('This link is not complete', '<p>Go back to the email and click it again.</p>', 400)
   if (request.method === 'POST') {
     if (tooMany(request, 'unsubscribe', 60)) return page('Too many tries', '<p>Wait a minute and try again.</p>', 429)
@@ -46,7 +46,6 @@ export async function unsubscribe(request: Request, env: Env, ctx: Ctx, token: s
       console.error(String(err))
       return page('That did not work', '<p>Reply to the email with the word "stop" instead, and you will not hear from us again.</p>', 503)
     }
-    forwardEdgeEvent(env, ctx, 'unsubscribe', { eventId: `unsubscribe:${token}`, target: token, reason: 'unsubscribed', payload: { token } })
     return page('You are unsubscribed', '<p>You will not get these emails any more.</p>')
   }
   const from = (await getDoc<{ name?: string }>(env, 'page').catch(() => null))?.name

@@ -6,9 +6,10 @@ import { isOwn } from '../../shared/campaigns.ts'
 import { MY_ACCOUNT } from '../../shared/connections.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import { db, mailboxes, settings } from '../db/index.ts'
-import { teamAddress } from '../lib/address.ts'
+import { forHere, teamAddress } from '../lib/address.ts'
 import { changed, currentActor, runAs } from '../lib/bus.ts'
 import { AppError, notConnected } from '../lib/errors.ts'
+import { usedElsewhere } from '../lib/inside.ts'
 import { PORT } from '../lib/paths.ts'
 import { getSetting, removeSetting, setQuietly, setSecret, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
@@ -19,7 +20,7 @@ import type { GoogleAppView, SignInView } from '../../shared/views.ts'
 /** Where Google sends the browser back to. The owner enters exactly this in their Google app. */
 export const REDIRECT_URI = `http://localhost:${PORT}/api/google/callback`
 /** The same for whoever opens the CRM from another computer. The owner enters this one there too, once. Null while nobody can. */
-export const teamRedirect = () => { const at = teamAddress(); return at && `${at}/api/google/callback` }
+export const teamRedirect = () => { const at = teamAddress(); return at && `${new URL(at).origin}/api/google/callback` }
 /** Where a sign-in was begun: `door` as in lib/door.ts, and `browser`, a secret only that browser has, so nobody can have a colleague finish theirs. */
 export type Began = { door: 'home' | 'team'; browser?: string }
 export const redirectFor = (door: Began['door']) => (door === 'team' && teamRedirect()) || REDIRECT_URI
@@ -117,7 +118,7 @@ const PLACE: (keyof GoogleState)[] = ['historyId', 'mailCheckedAt', 'calendarTok
 export function patchState(patch: Partial<GoogleState>) {
   if ((Object.keys(patch) as (keyof GoogleState)[]).every(k => PLACE.includes(k))) return setQuietly(mine('google'), { ...state(), ...patch })
   setSetting(mine('google'), { ...state(), ...patch })
-  changed('google', 'mailboxes')
+  changed('google', 'mailboxes', ...('problem' in patch ? ['me'] : []))
 }
 
 type Tokens = { refreshToken: string; accessToken: string; expiresAt: number }
@@ -340,7 +341,7 @@ const attempts = new Map<string, Attempt>()
 export function signInLink({ scopes, hint, prompt = 'consent', began = { door: 'home' }, done, failed }: Pick<Attempt, 'done' | 'failed'> & { scopes: string[]; hint?: string | null; prompt?: string; began?: Began }) {
   const app = googleApp()
   if (!app?.secret) throw new AppError('Set up Google in Settings first', { status: 409, code: 'not_connected', data: 'google' })
-  const id = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url'), redirectUri = redirectFor(began.door)
+  const id = forHere(randomBytes(24).toString('base64url')), verifier = randomBytes(48).toString('base64url'), redirectUri = redirectFor(began.door)
   for (const [key, a] of attempts) if (a.until < Date.now()) attempts.delete(key)
   attempts.set(id, { app, done, failed, verifier, until: Date.now() + 15 * 60_000, by: currentActor().by, redirectUri, browser: began.browser ? fingerprint(began.browser) : null })
   return `${urls.signIn}?${new URLSearchParams({
@@ -352,7 +353,7 @@ export function signInLink({ scopes, hint, prompt = 'consent', began = { door: '
 const handed = new Map<string, { id: string; url: string; by: string | null; until: number }>()
 /** The page to open in that browser. Its secret is good once, for a few minutes. */
 export function handOver(url: string): string {
-  const ticket = randomBytes(32).toString('base64url')
+  const ticket = forHere(randomBytes(32).toString('base64url'))
   for (const [key, h] of handed) if (h.until < Date.now()) handed.delete(key)
   handed.set(fingerprint(ticket), { id: new URL(url).searchParams.get('state')!, url, by: currentActor().by, until: Date.now() + 3 * 60_000 })
   return `/api/google/go?ticket=${ticket}`
@@ -461,21 +462,21 @@ async function keepAccount(t: TokenAnswer, app: App, calendar: boolean) {
 
 /** Takes the access back at Google, then forgets it here. Works offline too: the tokens are gone either way. */
 export async function signOut() {
-  const current = tokens()
+  const current = tokens(), { email } = state()
   removeSetting(mine('google_tokens'))
   if (currentAccount() === MAIN) {
     const { syncMail, newContactsFromMail, syncCalendar, signatureFromCrm, inviteGuests, outbox } = state(), { clientId } = getSetting<{ clientId?: string }>('google') ?? {}
     setSetting('google', { clientId, syncMail, newContactsFromMail, syncCalendar, signatureFromCrm, inviteGuests, outbox })
   } else removeSetting(mine('google'))
-  changed('google', 'mailboxes')
+  changed('google', 'mailboxes', 'me')
   forgetOldApps()
-  if (current) await fetch(`${urls.oauth}/revoke`, { method: 'POST', signal: AbortSignal.timeout(10_000), body: new URLSearchParams({ token: current.refreshToken }) }).catch(() => {})
+  const shared = current && await usedElsewhere().then(all => all.some(u => !!email && u.mail.includes(email)), () => true)
+  if (current && !shared) await fetch(`${urls.oauth}/revoke`, { method: 'POST', signal: AbortSignal.timeout(10_000), body: new URLSearchParams({ token: current.refreshToken }) }).catch(() => {})
 }
 
 /** A page of the Google console, for the project of the app. A client ID starts with the number of its project. */
 const consoleLink = (path: string) => { const project = googleApp()?.clientId.split('-')[0]; return `https://console.cloud.google.com/${path}${project ? `?project=${project}` : ''}` }
-/** What each problem is called on screen and what fixes it. `sign_in` means the button next to it does. */
-export function describeProblem(code: ProblemCode): { message: string; fix: 'sign_in' | { label: string; url: string } | null } {
+export function describeProblem(code: ProblemCode): { message: string; fix: 'sign_in' | { label: string; url: string } | null; quiet?: true } {
   switch (code) {
     case 'sign_in': return { message: (state().endsAt ?? Infinity) < Date.now() + 3_600_000 ? 'Google signed it out after 7 days, because your Google app is not published yet. Publish it first, then sign in again.' : 'Google needs you to sign in again. Emails you send now wait here and go out once you do.', fix: 'sign_in' }
     case 'denied': return { message: 'Google was not given permission. Sign in again and choose Allow.', fix: 'sign_in' }
@@ -492,8 +493,8 @@ export function describeProblem(code: ProblemCode): { message: string; fix: 'sig
     case 'calendar_off': return { message: 'Google Calendar is turned off in your Google project. Turn it on, wait a minute, then try again.', fix: { label: 'Turn on Calendar', url: consoleLink('apis/library/calendar-json.googleapis.com') } }
     case 'taken': return { message: 'That mailbox is connected here already, and belongs to somebody else.', fix: null }
     case 'elsewhere': return { message: 'This sign-in was started in another browser. Start it again in this one.', fix: 'sign_in' }
-    case 'offline': return { message: 'Could not reach Google. Check your internet. Everything catches up by itself.', fix: null }
-    case 'busy': return { message: 'Google asked the CRM to slow down. It tries again by itself.', fix: null }
-    case 'failed': return { message: 'Google answered with an error. The CRM tries again by itself.', fix: null }
+    case 'offline': return { message: 'Could not reach Google. Check your internet. Everything catches up by itself.', fix: null, quiet: true }
+    case 'busy': return { message: 'Google asked the CRM to slow down. It tries again by itself.', fix: null, quiet: true }
+    case 'failed': return { message: 'Google answered with an error. The CRM tries again by itself.', fix: null, quiet: true }
   }
 }

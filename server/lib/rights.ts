@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { matchedRoutes } from 'hono/route'
-import { FIRST_ID, LOOKING_RIGHTS, MEMBER_RIGHTS, type MemberLite, type Right, type Role } from '../../shared/team.ts'
+import { FIRST_ID, LOOKING_RIGHTS, MEMBER_RIGHTS, MOST_WITHOUT_BULK as MANY, type MemberLite, type Right, type Role } from '../../shared/team.ts'
 import { sqlite } from '../db/index.ts'
 
 /**
@@ -25,10 +25,11 @@ POST /hooks/:id any raw
 * /projects* any
 * /segments* any
 * /mcp* any
-* /sync/cloudflare* owner
 * /me* any
 GET /team any
 * /team* admin
+GET /workspaces any
+POST /workspaces owner prove
 POST /assign/check any look
 * /assign* any
 GET /contacts/:id/followers any
@@ -49,6 +50,7 @@ POST /host/use-copy owner raw
 POST /host/begin owner prove
 POST /host/back owner prove
 POST /host/give-up owner prove
+POST /host/memory owner prove
 * /host/vercel owner prove
 * /host* owner
 GET /cloud/status any
@@ -95,12 +97,19 @@ PATCH /mailboxes admin
 DELETE /mailboxes/:id* own|ours prove
 * /mailboxes/:id* own|ours
 GET /leads/app home
+GET /leads/app/sites home
 POST /leads/app/open home
+GET /leads/app/pages home
+POST /leads/app/pages/:id home
 * /leads/downloads* home
 POST /leads/files leads raw
 * /leads/* leads
+GET /accounts automations
+* /accounts* owner
 POST /knowledge/github/connect owner prove
 POST /knowledge/github/disconnect owner prove
+POST /knowledge/search/connect owner prove
+POST /knowledge/search/disconnect owner prove
 * /knowledge/github* owner
 GET /knowledge* any
 * /knowledge* setup
@@ -110,6 +119,9 @@ GET /trash delete
 POST /trash/back delete
 POST /trash/erase admin
 POST /contacts/query any look
+POST /contacts/many/check any look
+POST /companies/many/check any look
+POST /opportunities/many/check any look
 POST /contacts/pick any look
 POST /contacts/message/check bulk look
 * /contacts/message* bulk
@@ -253,13 +265,12 @@ export function under(name: string, value: unknown): unknown[] {
   if (!value || typeof value !== 'object') return []
   return Object.entries(value).flatMap(([k, v]) => (k === name ? [v] : under(name, v)))
 }
-/** More people than anybody ticks one by one. A tag can start an automation that writes to all of them. */
-const MANY = 25
 const accountOf = (googleCalendar: string) => googleCalendar.split('/')[0]
 /** Whether these Google calendars are their own or the team's. */
 const mayUse = (who: Pick<Person, 'id' | 'role'>, calendars: unknown[]) => isAdmin(who) || calendars.filter(c => typeof c === 'string').every(c => { const whose = sqlite.prepare('select member_id from mailboxes where id = ?').pluck().get(accountOf(c)); return whose === null || whose === who.id })
 /** Their profile, their bell, what a screen remembers for them, and their chats with AI. What such a chat changes goes by its tools. */
 const THEIR_OWN = /^\/(me|prefs|notifications|ai\/threads|ai\/runs)(\/|$)/
+export const TEAM_PREFS = new Map<string, Right | 'owner'>([['file_folders', 'write'], ['automation_folders', 'automations'], ['contact_folders', 'setup'], ['company_folders', 'setup'], ['opportunity_folders', 'setup'], ['setup_dismissed', 'owner']])
 /** Whether it changes something of the CRM, and not only of whoever does it: having read a conversation or putting it aside, a picture of themselves, a file they show to AI. */
 function changes(method: string, path: string, rule: Rule, c: Context, json: Record<string, any>): boolean {
   if (method === 'GET' || rule.mark === 'look' || rule.mark === 'asks' || THEIR_OWN.test(path)) return false
@@ -273,6 +284,8 @@ function changes(method: string, path: string, rule: Rule, c: Context, json: Rec
 export function lacks(who: Person, rule: Rule, c: Context, body: unknown): Right | 'admin' | 'owner' | 'ours' | null {
   const method = routeOf(c)!.method, path = routeOf(c)!.path.slice(4), has = (name: string) => under(name, body), json = (body ?? {}) as Record<string, any>
   if (!can(who, 'write') && changes(method, path, rule, c, json)) return 'write'
+  const choice = path === '/prefs/:key' && TEAM_PREFS.get(c.req.path.split('/').pop()!)
+  if (choice && !(choice === 'owner' ? who.role === 'owner' : can(who, choice))) return choice
   // Giving something to anybody but yourself, or to nobody.
   if (has('assignedId').some(id => id !== who.id) && !can(who, 'give')) return 'give'
   // What nobody has, anybody may take. The service looks at who had it.
@@ -297,7 +310,7 @@ export function lacks(who: Person, rule: Rule, c: Context, body: unknown): Right
     if (people === 'everyone' || (Array.isArray(people) && people.some(p => p?.id !== who.id))) return 'admin'
     if (!mayUse(who, [json.googleCalendarId, ...(Array.isArray(json.conflictIds) ? json.conflictIds : [])])) return 'admin'
   }
-  if ((path === '/contacts/tags' || path === '/contacts/type') && Array.isArray(json.ids) && json.ids.length > MANY && !can(who, 'bulk')) return 'bulk'
+  if (/^\/(contacts\/(tags|type)|(contacts|companies|opportunities)\/many)$/.test(path) && [json.ids, json.changes].some(l => Array.isArray(l) && l.length > MANY) && !can(who, 'bulk')) return 'bulk'
   // What an answer meant is for whoever sees that person to say. Pausing, going on and taking out belong to the automation.
   if (path === '/workflows/:id/people/update' && !can(who, 'automations') && (Object.keys(json).some(k => k !== 'ids' && k !== 'interest') || (Array.isArray(json.ids) && json.ids.length > MANY))) return 'automations'
   // From then on the agent does it without asking, for everybody.

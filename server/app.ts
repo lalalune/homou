@@ -9,10 +9,10 @@ import { isHost, isSecure } from './lib/address.ts'
 import { door, doorOf, visitorOf } from './lib/door.ts'
 import { duty } from './lib/duty.ts'
 import { AppError } from './lib/errors.ts'
-import { ROOT } from './lib/paths.ts'
+import { BASE, ROOT, WORKSPACE } from './lib/paths.ts'
+import { accountsRoutes } from './routes/accounts.ts'
 import { aiRoutes } from './routes/ai.ts'
 import { blocklistRoutes } from './routes/blocklist.ts'
-import { cfSyncRoutes } from './routes/cf-sync.ts'
 import { cloudRoutes } from './routes/cloud.ts'
 import { connectionsRoutes } from './routes/connections.ts'
 import { crm } from './routes/crm.ts'
@@ -21,6 +21,7 @@ import { googleRoutes } from './routes/google.ts'
 import { hookRoutes } from './routes/hooks.ts'
 import { hostRoutes } from './routes/host.ts'
 import { inRoutes } from './routes/in.ts'
+import { insideRoutes } from './routes/inside.ts'
 import { knowledgeRoutes } from './routes/knowledge.ts'
 import { leadsRoutes } from './routes/leads.ts'
 import { lockRoutes } from './routes/locks.ts'
@@ -38,6 +39,7 @@ import { meRoutes, teamRoutes } from './routes/team.ts'
 import { tokenRoutes } from './routes/tokens.ts'
 import { widgetRoutes } from './routes/widget.ts'
 import { workflowsRoutes } from './routes/workflows.ts'
+import { workspacesRoutes } from './routes/workspaces.ts'
 import { setupView } from './services/setup.ts'
 import { goesWithDeleted } from './services/trash.ts'
 
@@ -66,9 +68,12 @@ app.use('*', async (c, next) => {
       const isHook = c.req.path.startsWith('/api/hooks/') && c.req.method === 'POST'
       if (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:')))) return c.text('Forbidden', 403)
       if (!hasBearer && !isHook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
+      if (!hasBearer && !isHook && (c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
     }
   }
   await next()
+  const to = BASE && c.res.headers.get('location')
+  if (to && /^\/(?!\/)/.test(to) && !to.startsWith(`${BASE}/`)) c.header('Location', BASE + to)
   c.header('X-Content-Type-Options', 'nosniff')
   c.header('Referrer-Policy', 'no-referrer')
   c.header('Cross-Origin-Resource-Policy', 'same-origin')
@@ -83,7 +88,8 @@ app.onError((err, c) => {
   return c.json({ error: 'Something went wrong. The details are in the server log.', code: 'internal' }, 500)
 })
 
-const api = new Hono()
+const api = new Hono(), started = Date.now()
+api.route('/inside', insideRoutes)
 /** The CRM is somewhere else, or on its way (host/work.ts). What is here is old by then, so nothing is shown and nothing changed, only how the move goes. */
 api.use('*', async (c, next) => {
   if (/^\/api\/(health|host|in|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
@@ -96,8 +102,7 @@ api.use('*', async (c, next) => {
 /** Who it is, whether they may and whether they see it. In front of everything, or a route would be open. */
 api.use('*', door)
 /** `since` tells one start from the next, `pid` and `inApp` one CRM on this computer from another. An older app or start file only knows a CRM whose name ends in "crm", so this one does. */
-api.get('/health', c => c.json({ ok: true, app: 'homou-crm', since: Math.round(performance.timeOrigin), pid: process.pid, inApp: !!process.env.CRM_APP }))
-/** Structured live stream: emits JSON { topic, ts } events for outside scripts and tools. */
+api.get('/health', c => c.json({ ok: true, app: 'homou-crm', since: started, pid: process.pid, inApp: !!process.env.CRM_APP }))
 api.get('/events/stream', c => streamSSE(c, async stream => {
   const { still, person, as } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
   const off = onChanged(topics => {
@@ -131,6 +136,7 @@ api.use('*', async (c, next) => {
 api.route('/', crm)
 api.route('/me', meRoutes)
 api.route('/team', teamRoutes)
+api.route('/workspaces', workspacesRoutes)
 api.route('/in', inRoutes)
 api.route('/google', googleRoutes)
 api.route('/phone/registration', registrationRoutes)
@@ -146,10 +152,10 @@ api.route('/host', hostRoutes)
 api.route('/dashboards', dashboardsRoutes)
 api.route('/knowledge', knowledgeRoutes)
 api.route('/leads', leadsRoutes)
+api.route('/accounts', accountsRoutes)
 api.route('/setup', setupRoutes)
 api.route('/widget', widgetRoutes)
 api.route('/supabase', syncRoutes)
-api.route('/sync/cloudflare', cfSyncRoutes)
 api.route('/tokens', tokenRoutes)
 api.route('/locks', lockRoutes)
 api.route('/projects', projectRoutes)
@@ -175,4 +181,5 @@ const page = (c: Context) => {
 }
 app.get('/', page)
 app.use('*', serveStatic({ root: path.relative(process.cwd(), DIST) || '.' }))
+app.get('/assets/*', c => c.text('Not found', 404, { 'Cache-Control': 'no-store' }))
 app.get('*', page)

@@ -1,7 +1,8 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider, useTheme } from 'next-themes'
 import { useEffect, useLayoutEffect } from 'react'
-import { createBrowserRouter, isRouteErrorResponse, Link, Navigate, RouterProvider, useLocation, useRouteError } from 'react-router'
+import { createBrowserRouter, isRouteErrorResponse, Link, Navigate, useLocation, useRouteError } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import type { Right } from '@shared/team'
 import { ConfirmProvider } from '@/components/app/confirm'
 import { Shell } from '@/components/app/shell'
@@ -14,7 +15,9 @@ import { Gate, guarded, joining } from '@/features/team/door'
 import { AWAY } from '@/features/settings/online-away'
 import { START_IT } from '@/lib/keys'
 import { showLook } from '@/lib/look'
+import { BASE } from '@/lib/place'
 import { askForBasics, queryClient } from '@/lib/queries'
+import { reload } from '@/lib/reload'
 
 function RouteError() {
   const error = useRouteError()
@@ -29,7 +32,7 @@ function RouteError() {
       <div className="space-y-3">
         <p className="text-lg font-semibold">{missing ? 'Page not found' : unreachable ? 'This screen could not be opened' : 'This screen hit a problem'}</p>
         {!missing && <p className="max-w-md text-muted-foreground">{unreachable ? `The CRM may have stopped. ${START_IT}, then reload.` : error instanceof Error ? error.message : 'Unknown error'}</p>}
-        <div className="flex justify-center gap-2">{!missing && <Button variant={unreachable ? 'default' : 'outline'} onClick={() => location.reload()}>Reload</Button>}{!unreachable && <Button asChild><Link to="/">Go home</Link></Button>}</div>
+        <div className="flex justify-center gap-2">{!missing && <Button variant={unreachable ? 'default' : 'outline'} onClick={() => void reload()}>Reload</Button>}{!unreachable && <Button asChild><Link to="/">Go home</Link></Button>}</div>
       </div>
     </div>
   )
@@ -90,7 +93,7 @@ const router = createBrowserRouter([{
     // Inside the frame, so the menu stays.
     { path: '*', loader: () => { throw new Response(null, { status: 404 }) }, errorElement: <RouteError /> },
   ],
-}, page('/setup', Setup)])
+}, page('/setup', Setup)], { basename: BASE })
 
 /** What lies behind the glass goes with light and dark. */
 function KeepLook() {

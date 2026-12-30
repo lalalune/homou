@@ -37,6 +37,7 @@ describe('the words', () => {
     for (const use of Object.values(USES)) expect(NEEDS).toHaveProperty(use.need)
   })
   it('cost and give the same as on the card in Connections', () => {
+    expect(NEEDS.search.to).toBe('/settings/connections#search')
     for (const card of CARDS) { const n = (NEEDS as Record<string, Need>)[card.key]; if (n) expect([n.costs, n.adds, n.to]).toEqual([card.costs, card.gives, `/settings/connections#${card.key}`]) }
   })
   it('never say that AI means one company', () => { expect(JSON.stringify([NEEDS.ai.name, NEEDS.ai.why, NEEDS.ai.action, needText('claude')])).not.toMatch(/claude|anthropic/i) })
@@ -54,7 +55,7 @@ describe('the words', () => {
 
 describe('what is there', () => {
   it('starts with a calendar and nothing else, and hears of it when something changes', async () => {
-    expect(await states()).toEqual({ ai: 'off', google: 'off', cloud: 'off', vercel: 'off', phone: 'off', us_texts: 'off', supabase: 'off', github: 'off', online: 'off', way_in: 'off', calendar: 'on', google_calendar: 'off', business_name: 'off', address: 'off', your_name: 'off', your_email: 'off', your_phone: 'off', website: 'off' })
+    expect(await states()).toEqual({ ai: 'off', google: 'off', cloud: 'off', vercel: 'off', phone: 'off', us_texts: 'off', supabase: 'off', github: 'off', search: 'off', online: 'off', way_in: 'off', calendar: 'on', google_calendar: 'off', business_name: 'off', address: 'off', your_name: 'off', your_email: 'off', your_phone: 'off', website: 'off' })
     const heard: string[] = [], stop = onChanged(topics => { heard.push(...topics) })
     setAccount({ businessName: 'Acme' })
     await vi.waitFor(() => expect(heard).toContain('needs'))
@@ -126,6 +127,13 @@ describe('Ask AI', () => {
     expect(said).toContain('[Connect Cloudflare](/settings/connections#cloud)')
     expect(said).toContain('the CRM online: not connected. Everything going on')
     expect(lookAt('/settings/connections').text).toContain(NEEDS.cloud.why)
+  })
+  it('does not ask for Supabase where the CRM runs online with a database of its own', async () => {
+    vi.stubEnv('CRM_HOST', 'cloudflare')
+    const tool = getTool('check_setup'), said = await tool.run(parseArgs(tool, {}))
+    vi.unstubAllEnvs()
+    expect(said).not.toContain('Supabase: not connected')
+    expect(said).not.toContain(NEEDS.supabase.why)
   })
 })
 

@@ -187,7 +187,7 @@ describe('where they are', () => {
   })
   it('counts the day someone gets in through the list, whatever brought them', async () => {
     const w = flow({ again: true }), a = person()
-    addPeople(w.id, { contactIds: [a.id] })
+    await addPeople(w.id, { contactIds: [a.id] })
     expect('run' in enrollAs(getWorkflow(w.id), { contactId: a.id }, { type: 'manual' })).toBe(true)
     expect(automationStats(w.id).people.people).toBe(1)
   })
@@ -215,7 +215,7 @@ describe('what AI says', () => {
     const tool = TOOLS.find(t => t.name === 'workflow_stats')!
     for (const args of [{ workflowId: w.id, range: '7d' }, { range: '7d' }]) {
       const said = String(await tool.run(args as never, {} as never))
-      expect(said).toContain('5 answered')
+      expect(said).toContain('5 replied')
       for (const [, share] of said.matchAll(/([\d.]+)%/g)) expect(Number(share)).toBeLessThanOrEqual(100)
     }
   })

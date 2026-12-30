@@ -1,8 +1,8 @@
 import { CALL, guestText, MEET, phoneQuestion, type BookingDoc, type BookingEvent, type KnownGuest, type LiveGoogle, type PublicAppointment, type PublicCalendar, type PublicHost } from '../shared/booking.ts'
 import { eventIdFor, eventIsBusy, eventTimes, notWorking, openSlots, openWith, whoseTurn, type Busy, type EventTimes } from '../shared/slots.ts'
 import type { ConsentTexts } from '../shared/widget.ts'
-import { bookingHtml, peopleToChoose, type BookedView, type PageData } from './booking-page.ts'
-import { escape, event, forwardEdgeEvent, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv } from './store.ts'
+import { bookingHtml, embedScript, peopleToChoose, type BookedView, type PageData } from './booking-page.ts'
+import { escape, event, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv, type Theme } from './store.ts'
 import type { Links } from './widget-page.ts'
 
 type Env = BaseEnv & { /** LiveGoogle as JSON, once the owner allowed it. */ GOOGLE_CALENDAR?: string }
@@ -23,7 +23,8 @@ const ROWS = 'select b.*, h.host from bookings b left join booking_hosts h on h.
 
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } })
 const problem = (error: string, status = 400, more: object = {}) => json({ error, ...more }, status)
-const closed = () => page('This booking page is not open', '<p>Check the link, or ask the person who sent it for a new one.</p>', 404)
+const closed = (embed?: Theme) => page('This booking page is not open', embed ? '<p>Contact us to find a time.</p>' : '<p>Check the link, or ask the person who sent it for a new one.</p>', 404, embed)
+const themeOf = (given: string | null): Theme => (given === 'dark' || given === 'auto' ? given : 'light')
 
 // ---- Codes ----
 
@@ -252,7 +253,7 @@ const fillTitle = (title: string, p: { name: string; email: string; phone: strin
 }
 
 const TAKEN = 'That time was just taken. Pick another one.'
-async function book(request: Request, env: Env, ctx: Ctx, slug: string, origin: string) {
+async function book(request: Request, env: Env, slug: string, origin: string) {
   if (tooMany(request, 'book', 20)) return BUSY_NETWORK()
   const given = await readJson<Record<string, unknown>>(request, 20_000)
   if (!given || typeof given !== 'object' || Array.isArray(given)) return problem('Something in the form did not look right. Reload the page and try again.')
@@ -298,7 +299,6 @@ async function book(request: Request, env: Env, ctx: Ctx, slug: string, origin: 
     const row: Row = { id, token, calendar_id: cal.rules.id, start_at: startAt, end_at: endAt, status: cal.autoConfirm ? 'confirmed' : 'unconfirmed', rev: 1, person, place: placeOf(own), host: host?.id }
     const news: BookingEvent = { action: 'booked', id, rev: 1, calendarId: cal.rules.id, token, startAt, endAt, timezone, name, email, answers, title, ...(known && { known }), ...(agreed && { agreed }), ...(host && { host: host.id }), ...(chosen && { chosen: true }) }
     if (await claim(env, s, ...save(env, row), event(env, 'booking', news))) {
-      forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${id}:1`, payload: news as unknown as Record<string, unknown> })
       // A request only goes in the calendar once the owner says yes, and the CRM does that.
       const link = cal.autoConfirm && homeOf(doc, own) ? await quietly(writeEvent(env, doc, own, { id, startAt, endAt, title, name, email, manageUrl: manageUrl(token) })) : null
       if (link) await env.DB.prepare('update bookings set place = ? where id = ?').bind(row.place = link, id).run()
@@ -326,7 +326,7 @@ async function findBooking(env: Env, s: State, token: string): Promise<Found | n
   const state = (news ? row.status === 'cancelled' : !told && now.endAt > Date.now()) ? 'cancelled' : now.startAt <= Date.now() ? 'over' : 'on'
   return { cal, now, state, row: { id: now.id, token, calendar_id: now.calendarId, start_at: now.startAt, end_at: now.endAt, status: now.status, rev: Math.max(row?.rev ?? 0, doc.seen[now.id] ?? 0), person: row?.person ?? '', place: now.place, host } }
 }
-async function change(request: Request, env: Env, ctx: Ctx, token: string, origin: string) {
+async function change(request: Request, env: Env, token: string, origin: string) {
   if (tooMany(request, 'change', 20)) return BUSY_NETWORK()
   const given = await readJson<{ action?: string; startAt?: number; timezone?: string; reason?: string }>(request, 5_000)
   let s = await load(env)
@@ -342,7 +342,6 @@ async function change(request: Request, env: Env, ctx: Ctx, token: string, origi
       if (found.state !== 'on' || !cal.allowCancel) return problem('This can not be cancelled here any more.', 409)
       const news: BookingEvent = { action: 'cancelled', id: row.id, rev: row.rev + 1, calendarId: row.calendar_id, reason: clean(given.reason, 500, true) }
       if (await claim(env, s, ...save(env, { ...row, status: 'cancelled', rev: row.rev + 1 }), event(env, 'booking', news))) {
-        forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${row.id}:${row.rev + 1}`, payload: news as unknown as Record<string, unknown> })
         await quietly(changeEvent(env, doc, own, row.id, null))
         return json({ booking: view(doc, cal, now, 'cancelled', origin) })
       }
@@ -359,7 +358,6 @@ async function change(request: Request, env: Env, ctx: Ctx, token: string, origi
       const after = { ...row, start_at: startAt, end_at: endAt, rev: row.rev + 1, ...(other && { host: host.id, place: placeOf(asWith(cal, host)) }) }
       const news: BookingEvent = { action: 'moved', id: row.id, rev: after.rev, calendarId: row.calendar_id, startAt, endAt, timezone: zone(given.timezone, doc.timezone), ...(other && { host: host.id }) }
       if (await claim(env, s, ...save(env, after), event(env, 'booking', news))) {
-        forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${row.id}:${after.rev}`, payload: news as unknown as Record<string, unknown> })
         // Out of one calendar and into another one is for the CRM to do.
         if (!other) await quietly(changeEvent(env, doc, own, row.id, { startAt, endAt }))
         return json({ booking: view(doc, cal, asAppointment(doc, after), 'on', origin) })
@@ -405,7 +403,7 @@ function html(request: Request, data: PageData) {
   return new Response(request.method === 'HEAD' ? null : bookingHtml(data, nonce), { headers: {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex', 'cross-origin-opener-policy': 'same-origin',
     'permissions-policy': 'camera=(), microphone=(), geolocation=()',
-    'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+    'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors ${data.embed ? '*' : "'none'"}`,
   } })
 }
 
@@ -427,25 +425,28 @@ function listPage(doc: BookingDoc | null): Response | null {
   return page(doc!.business || 'Pick what suits you', `<style>nav{display:grid;gap:8px;margin-top:24px;text-align:left}nav a{display:block;padding:12px 16px;border:1px solid light-dark(#e4e4e7,#3f3f46);border-radius:10px;color:inherit;text-decoration:none}nav a:hover{background:light-dark(#fafafa,#1c1c1f)}nav a:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}nav b,nav span{display:block}nav b{font-weight:500}nav span{font-size:14px;color:light-dark(#62626b,#a1a1aa)}</style><p>What would you like to book?</p><nav>${open.map(row).join('')}</nav>`)
 }
 /** Everything under /b and /m. Null is "page not found". */
-export async function booking(request: Request, env: Env, ctx: Ctx): Promise<Response | null> {
+export async function booking(request: Request, env: Env, _ctx: Ctx): Promise<Response | null> {
   const url = new URL(request.url), [, what, key = '', more, rest] = url.pathname.split('/'), reading = request.method === 'GET' || request.method === 'HEAD'
   if (what === 'b' && !key && more === undefined && reading) return listPage(await getDoc<BookingDoc>(env, 'booking'))
   if (rest !== undefined || !key) return null
-  if (request.method === 'POST' && more === undefined) return what === 'b' ? book(request, env, ctx, key.toLowerCase(), url.origin) : what === 'm' ? change(request, env, ctx, key, url.origin) : null
+  if (request.method === 'POST' && more === undefined) return what === 'b' ? book(request, env, key.toLowerCase(), url.origin) : what === 'm' ? change(request, env, key, url.origin) : null
   if (!reading) return null
-  if (tooMany(request, 'look', 240)) return page('Too many visits', '<p>Wait a minute and try again.</p>', 429)
+  const embed = what === 'b' && url.searchParams.has('embed') ? themeOf(url.searchParams.get('embed')) : undefined
+  if (tooMany(request, 'look', 240)) return page('Too many visits', '<p>Wait a minute and try again.</p>', 429, embed)
   const range = (): [number, number] | null => {
     const from = Number(url.searchParams.get('from')), to = Number(url.searchParams.get('to'))
     return Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to > from && to < 8e15 ? [Math.max(from, Date.now()), to] : null
   }
 
   if (what === 'b' && /^[\w-]{1,80}$/.test(key)) {
-    const slug = key.toLowerCase(), s = await load(env), cal = s?.doc.calendars.find(c => c.slug === slug && c.on)
-    if (!s || !cal) return more === 'times' ? problem('This booking page is not open any more.', 404) : more === undefined ? closed() : null
+    const slug = key.toLowerCase()
+    if (more === 'embed.js') return new Response(embedScript(`${url.origin}/b/${slug}`, themeOf(url.searchParams.get('theme'))), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300, stale-while-revalidate=3600', 'cross-origin-resource-policy': 'cross-origin', 'x-content-type-options': 'nosniff' } })
+    const s = await load(env), cal = s?.doc.calendars.find(c => c.slug === slug && c.on)
+    if (!s || !cal) return more === 'times' ? problem('This booking page is not open any more.', 404) : more === undefined ? closed(embed) : null
     if (more === 'times') { const r = range(); return r ? json({ ...await times(env, s, cal.team?.guestPicks ? onlyWith(cal, url.searchParams.get('with') ?? undefined) : cal, ...r), ticket: await newTicket(env, slug) }) : problem('Which days?') }
     if (more !== undefined) return null
     const part = url.searchParams.get('c'), guest = await guestIn(s.doc, part), now = Date.now()
-    return html(request, { ...pageData(s.doc, cal), mode: 'book', api: `/b/${slug}`, times: await times(env, s, cal, now, now + LOOK), ticket: await newTicket(env, slug), consent: await consentOn(env, s.doc, cal, url.origin), ...(guest && { guest: { name: guest.name, email: guest.email }, c: part! }) })
+    return html(request, { ...pageData(s.doc, cal), mode: 'book', api: `/b/${slug}`, times: await times(env, s, cal, now, now + LOOK), ticket: await newTicket(env, slug), embed, consent: await consentOn(env, s.doc, cal, url.origin), ...(guest && { guest: { name: guest.name, email: guest.email }, c: part! }) })
   }
 
   if (what === 'm' && /^[\w-]{20,40}$/.test(key)) {

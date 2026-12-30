@@ -16,7 +16,7 @@ const node = (process.env.PATH ?? '').split(':').map(dir => path.join(dir, 'node
 try {
   console.log('Making Homou.app. This takes a moment.')
   fs.mkdirSync(inside)
-  for (const file of ['main.ts', 'home.ts', 'server.ts', 'sites.ts', 'preload.cjs', 'start.html', 'start.js', 'icon.png', 'mark.svg']) fs.copyFileSync(path.join(import.meta.dirname, file), path.join(inside, file))
+  for (const file of ['main.ts', 'home.ts', 'server.ts', 'sites.ts', 'pages.ts', 'preload.cjs', 'quiet.cjs', 'start.html', 'start.js', 'icon.png', 'mark.svg']) fs.copyFileSync(path.join(import.meta.dirname, file), path.join(inside, file))
   fs.writeFileSync(path.join(inside, 'package.json'), JSON.stringify({ name: 'homou', productName: 'Homou', version: '1.0.0', type: 'module', main: 'main.ts' }))
   fs.writeFileSync(path.join(inside, 'made.json'), JSON.stringify({ root, node }))
   fs.mkdirSync(icons)
@@ -27,7 +27,7 @@ try {
     electronVersion: (JSON.parse(fs.readFileSync(path.join(root, 'node_modules/electron/package.json'), 'utf8')) as { version: string }).version,
     icon: path.join(work, 'icon.icns'), appBundleId: 'local.homou.app', appCategoryType: 'public.app-category.business',
     extendInfo: {
-      NSMicrophoneUsageDescription: 'So the people you call can hear you.',
+      NSMicrophoneUsageDescription: 'So the people you call can hear you, and what you dictate is written down.',
       NSDocumentsFolderUsageDescription: 'The CRM and everything in it is kept in a folder there.',
       NSDesktopFolderUsageDescription: 'The CRM and everything in it is kept in a folder there.',
       NSDownloadsFolderUsageDescription: 'To save files there, and to bring in lists of people when you turn that on.',

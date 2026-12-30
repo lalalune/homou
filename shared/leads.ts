@@ -102,10 +102,12 @@ export type AppCommand =
   | { do: 'find'; id: string; text: string; step: -1 | 0 | 1 }
   /** The platforms on the list. Any other that is open closes. */
   | { do: 'keep'; ids: string[] }
+  | { do: 'close' | 'signed-in' | 'forget'; id: string }
   /** In the normal browser. */
   | { do: 'outside'; url: string }
   /** Shows a file the app saved in Finder. */
   | { do: 'reveal'; key: string }
+  | { do: 'show' }
   /** What lies behind the page, and whether the window is light or dark. */
   | { do: 'look'; glass: boolean; theme: 'light' | 'dark' | 'system'; /** The opening is on, which starts black. The next start does too, until it was seen to the end. */ opening?: boolean }
   /** `AppAbout`, or null when the app is only the window of a CRM in a folder. The rest is for the downloaded app. */
@@ -118,10 +120,11 @@ export type AppCommand =
   | { do: 'bring' }
   /** The CRM runs online and the window shows that one. This goes to the page of this computer, where it can be brought back. */
   | { do: 'home' }
+  | { do: 'dictate'; on: boolean }
 export type AppNews =
   | { on: 'site'; state: SiteState }
   /** An export was caught and is in the CRM. */
-  | { on: 'export'; fileId: string; name: string }
+  | { on: 'export'; fileId: string; name: string; place?: string }
   /** Any other download. `key` is for `reveal`. */
   | { on: 'saved'; name: string; key: string }
   | { on: 'failed'; text: string }
@@ -131,4 +134,4 @@ export type AppNews =
   | { on: 'about'; about: AppAbout }
   | { on: 'go'; to: string }
 /** `window.crmApp`, only there inside the desktop app. */
-export type AppBridge = { /** The window can be see-through. Missing in an app from before there was glass. */ glass?: boolean; send(command: AppCommand): Promise<unknown>; listen(fn: (news: AppNews) => void): () => void }
+export type AppBridge = { /** The window can be see-through. Missing in an app from before there was glass. */ glass?: boolean; dictates?: boolean; accounts?: boolean; send(command: AppCommand): Promise<unknown>; listen(fn: (news: AppNews) => void): () => void }
