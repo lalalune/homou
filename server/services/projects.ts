@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import type { Me } from '../../shared/team.ts'
 import type { Project, ProjectView } from '../../shared/types.ts'
-import { companies, contacts, db, opportunities, pipelines, projects, segments } from '../db/index.ts'
+import { companies, contacts, db, opportunities, pipelines, projects, segments, smartLists, workflows } from '../db/index.ts'
 import { changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getPref } from '../lib/settings.ts'
@@ -28,18 +28,21 @@ function uniqueSlug(base: string, selfId?: string): string {
   return `${base.slice(0, 54)}-${Date.now().toString(36)}`
 }
 
+export const usesOf = (group: typeof projects | typeof segments) => new Map(db.all<{ id: string; workflowCount: number; listCount: number }>(sql`select ${group.id} id, (select count(*) from ${workflows} where instr(${workflows.draft}, ${group.id}) > 0) workflowCount, (select count(*) from ${smartLists} where instr(${smartLists.filters}, ${group.id}) > 0) listCount from ${group}`).map(r => [r.id, r]))
+
 function toViews(rows: Project[]): ProjectView[] {
   if (!rows.length) return []
   const pipelineCounts = new Map(db.select({ id: pipelines.projectId, n: sql<number>`count(*)` }).from(pipelines).where(isNotNull(pipelines.projectId)).groupBy(pipelines.projectId).all().map(r => [r.id, r.n]))
   const segmentCounts = new Map(db.select({ id: segments.projectId, total: sql<number>`count(*)`, active: sql<number>`sum(case when ${segments.status} = 'active' then 1 else 0 end)` }).from(segments).where(and(isNotNull(segments.projectId), isNull(segments.deletedAt))).groupBy(segments.projectId).all().map(r => [r.id, r]))
   const companyCounts = new Map(db.select({ id: companies.projectId, n: sql<number>`count(*)` }).from(companies).where(isNotNull(companies.projectId)).groupBy(companies.projectId).all().map(r => [r.id, r.n]))
   const contactCounts = new Map(db.select({ id: contacts.projectId, n: sql<number>`count(*)` }).from(contacts).where(isNotNull(contacts.projectId)).groupBy(contacts.projectId).all().map(r => [r.id, r.n]))
-  const oppCounts = new Map(db.select({ id: opportunities.projectId, n: sql<number>`count(*)` }).from(opportunities).where(isNotNull(opportunities.projectId)).groupBy(opportunities.projectId).all().map(r => [r.id, r.n]))
+  const oppCounts = new Map(db.select({ id: opportunities.projectId, n: sql<number>`count(*)` }).from(opportunities).where(isNotNull(opportunities.projectId)).groupBy(opportunities.projectId).all().map(r => [r.id, r.n])), uses = usesOf(projects)
 
   return rows.map(p => {
     const s = segmentCounts.get(p.id)
     return {
       ...p,
+      ...uses.get(p.id)!,
       pipelineCount: pipelineCounts.get(p.id) ?? 0,
       segmentCount: s?.total ?? 0,
       activeSegmentCount: s?.active ?? 0,

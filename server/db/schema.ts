@@ -269,6 +269,7 @@ export const messages = sqliteTable('messages', {
   memberId: text(),
   /** Whom a comment names with @. */
   mentionIds: json<string[]>(),
+  tokenId: text(),
   createdAt: createdAt(),
 }, t => [
   index('messages_conversation').on(t.conversationId, t.createdAt),

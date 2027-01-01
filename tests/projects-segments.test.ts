@@ -1,17 +1,21 @@
 import { eq } from 'drizzle-orm'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import '../server/ai/all-tools.ts'
+import { lookAt } from '../server/ai/screen.ts'
 import { app } from '../server/app.ts'
 import { companies, contacts, db, opportunities, pipelines, projects, segments, settings } from '../server/db/index.ts'
 import { onTopics, runAs } from '../server/lib/bus.ts'
 import { createCompany, getCompany } from '../server/services/companies.ts'
 import { importContacts } from '../server/services/contact-bulk.ts'
 import { createContact, getContact, mergeContacts, updateContact } from '../server/services/contacts.ts'
+import { saveSmartList } from '../server/services/lists.ts'
 import { createOpportunity, createPipeline, getOpportunity, getPipeline, updateOpportunity } from '../server/services/opportunities.ts'
 import { createProject } from '../server/services/projects.ts'
 import { createSegment } from '../server/services/segments.ts'
 import { createToken } from '../server/services/tokens.ts'
+import { createWorkflow } from '../server/workflows/store.ts'
 import { FIRST_ID, type Me } from '../shared/team.ts'
-import type { ContactView } from '../shared/types.ts'
+import type { ContactView, OpportunityView } from '../shared/types.ts'
 
 const req = (method: string, path: string, body?: unknown, token?: string) =>
   app.request(`http://localhost:4747${path}`, {
@@ -166,6 +170,20 @@ describe('Multi-project and multi-segment support', () => {
     expect(getCompany(acme.id)).toMatchObject({ projectId: solar.id, segmentId: homes.id })
   })
 
+  it('gives a segment no project while something in it belongs to another one', async () => {
+    const [roofs, solar, old] = ['Roofs', 'Solar', 'Gutters'].map(name => createProject({ name })), anybody = createSegment({ name: 'Anybody' }), segmentId = anybody.id
+    const ana = createContact({ name: 'Ana', projectId: roofs.id, segmentId }), bo = createContact({ name: 'Bo', segmentId }), cy = createContact({ name: 'Cy', projectId: old.id, segmentId }), deal = createOpportunity({ name: 'New roof', projectId: roofs.id, segmentId })
+    await req('DELETE', `/api/projects/${old.id}`)
+    const move = () => answer('PATCH', `/segments/${anybody.id}`, { projectId: solar.id }), where = () => [ana, bo, cy].map(c => getContact(c.id).projectId)
+    expect(await move()).toMatchObject({ error: '2 records in this segment belong to another project. Move them or take them out of the segment first.' })
+    expect([await answer('GET', `/segments/${anybody.id}`), ...where()]).toEqual([expect.objectContaining({ projectId: null }), roofs.id, null, old.id])
+    updateContact(ana.id, { projectId: solar.id })
+    expect(await move()).toMatchObject({ error: '1 record in this segment belongs to another project. Move it or take it out of the segment first.' })
+    updateOpportunity(deal.id, { segmentId: null })
+    expect(await move()).toMatchObject({ projectId: solar.id })
+    expect([...where(), getOpportunity(deal.id).projectId]).toEqual([solar.id, solar.id, solar.id, roofs.id])
+  })
+
   it('never takes them apart when two contacts become one', () => {
     const [roofs, solar] = [createProject({ name: 'Roofs' }), createProject({ name: 'Solar' })], homes = createSegment({ name: 'Homes', projectId: roofs.id })
     const merged = (kept: object, gone: object, take?: string[]) => { const { projectId, segmentId } = mergeContacts(createContact({ name: 'Ana', ...kept }).id, createContact({ name: 'Ana', ...gone }).id, take); return [projectId, segmentId] }
@@ -197,6 +215,35 @@ describe('Multi-project and multi-segment support', () => {
     await req('PATCH', `/api/projects/${roofs.id}`, { status: 'active' }); await req('DELETE', `/api/projects/${roofs.id}`); expect((await add()).projectId).toBeNull()
   })
 
+  it('puts a company or a person made along with a record into the project picked for that record', async () => {
+    const [roofs, solar] = [createProject({ name: 'Roofs' }), createProject({ name: 'Solar' })], homes = createSegment({ name: 'Homes', projectId: solar.id }), companyOf = (id: string) => getCompany(getContact(id).companyId!).projectId
+    await req('PUT', '/api/prefs/active_project', { value: roofs.id })
+    for (const [i, { picked, project }] of [{ picked: {}, project: roofs.id }, { picked: { projectId: solar.id }, project: solar.id }, { picked: { projectId: null }, project: null }, { picked: { segmentId: homes.id }, project: solar.id }].entries()) {
+      const ana = await answer<ContactView>('POST', '/contacts', { name: 'Ana', companyName: `Firm ${i}`, ...picked })
+      const deal = await answer<OpportunityView>('POST', '/opportunities', { name: 'New roof', contactName: 'Bo', companyName: `Shop ${i}`, ...picked })
+      expect([ana.projectId, companyOf(ana.id), deal.projectId, getContact(deal.contactId!).projectId, companyOf(deal.contactId!)]).toEqual([project, project, project, project, project])
+    }
+    const { added } = await answer<{ added: string[] }>('POST', '/contacts/import', { rows: [{ name: 'Cleo', companyName: 'Yard', projectId: solar.id }] }), dan = createContact({ name: 'Dan' })
+    expect((await req('POST', '/api/contacts/many', { ids: [dan.id], values: { 'contact.company_name': 'Barn', 'contact.project_id': solar.id } })).status).toBe(200)
+    expect([companyOf(added[0]), companyOf(dan.id)]).toEqual([solar.id, solar.id])
+  })
+
+  it('tells Ask AI what the screen shows: the project you look at, the segment in the address, and the pipeline that goes with them', async () => {
+    const [roofs, solar] = [createProject({ name: 'Roofs' }), createProject({ name: 'Solar' })], homes = createSegment({ name: 'Homes', projectId: roofs.id }), sunny = createSegment({ name: 'Sunny', projectId: solar.id })
+    const own = createPipeline({ name: 'Roof jobs', projectId: roofs.id }), other = createPipeline({ name: 'Solar jobs', projectId: solar.id }), names = ['Rita', 'Paul', 'Olga']
+    for (const [i, groups] of [{ segmentId: homes.id }, { projectId: roofs.id }, { projectId: null }].entries()) { createContact({ name: names[i], ...groups }); createCompany({ name: `${names[i]} Inc`, ...groups }); createOpportunity({ name: `${names[i]} deal`, pipelineId: own.id, ...groups }) }
+    const shown = (path: string) => { const { text } = lookAt(path); return names.filter(name => text.includes(name)) }
+    await req('PUT', '/api/prefs/opportunities_pipeline', { value: other.id })
+    expect([shown('/contacts'), shown(`/contacts?segment=${homes.id}`), lookAt('/opportunities').label]).toEqual([names, ['Rita'], 'Solar jobs pipeline'])
+    await req('PUT', '/api/prefs/active_project', { value: roofs.id })
+    for (const page of ['/contacts', '/companies', '/opportunities']) {
+      expect([page, shown(page), shown(`${page}?segment=${homes.id}`), shown(`${page}?segment=${sunny.id}`)]).toEqual([page, ['Rita', 'Paul'], ['Rita'], ['Rita', 'Paul']])
+      expect(lookAt(`${page}?segment=${homes.id}`).text).toContain(`only those in the project "Roofs" (project_id ${roofs.id}) and the segment "Homes" (segment_id ${homes.id})`)
+    }
+    expect(lookAt('/contacts').text).not.toContain('all contacts')
+    expect([lookAt('/opportunities').label, lookAt(`/opportunities?pipeline=${other.id}`).label]).toEqual(['Roof jobs pipeline', 'Solar jobs pipeline'])
+  })
+
   it('changes many at once, and Undo gives each their own back', async () => {
     const [roofs, solar] = [createProject({ name: 'Roofs' }), createProject({ name: 'Solar' })], homes = createSegment({ name: 'Homes', projectId: roofs.id })
     const [ana, bo] = [createContact({ name: 'Ana', projectId: solar.id }), createContact({ name: 'Bo' })], ids = [ana.id, bo.id], where = () => ids.map(id => { const { projectId, segmentId } = getContact(id); return [projectId, segmentId] })
@@ -221,6 +268,25 @@ describe('Multi-project and multi-segment support', () => {
     await req('DELETE', `/api/segments/${homes.id}`); await req('DELETE', `/api/projects/${roofs.id}`)
     expect(await found('contact.project_id', 'is_empty')).toEqual([mine.id, other.id].sort())
     expect(await found('contact.segment_id', 'is_empty')).toEqual([mine.id, other.id].sort())
+  })
+
+  it('says what uses a project or a segment, before it is deleted and after', async () => {
+    const roofs = createProject({ name: 'Roofs' }), homes = createSegment({ name: 'Homes', projectId: roofs.id }), offices = createSegment({ name: 'Offices' })
+    createContact({ name: 'Left out', segmentId: homes.id })
+    const without = (field: string, id: string) => ({ match: 'all' as const, conditions: [{ field, op: 'includes_none' as const, value: [id] }] }), noRoofs = without('contact.project_id', roofs.id), noHomes = without('contact.segment_id', homes.id)
+    saveSmartList({ name: 'No roofs', filters: noRoofs }); saveSmartList({ name: 'No homes', filters: noHomes })
+    createWorkflow({ name: 'Welcome', graph: { triggers: [{ id: 't1', type: 'contact_created', config: {}, filters: noHomes }], steps: [] } })
+    expect(await answer('GET', `/projects/${roofs.id}`)).toMatchObject({ listCount: 1, workflowCount: 0 })
+    expect(await answer('GET', `/segments/${homes.id}`)).toMatchObject({ listCount: 1, workflowCount: 1 })
+    expect(await answer('GET', `/segments/${offices.id}`)).toMatchObject({ listCount: 0, workflowCount: 0 })
+    const found = async () => (await answer<{ rows: ContactView[] }>('POST', '/contacts/query', { filters: { match: 'all', conditions: [{ field: 'contact.name', op: 'is', value: 'Left out' }, ...noRoofs.conditions] } })).rows.map(c => c.name)
+    await req('PATCH', `/api/projects/${roofs.id}`, { status: 'archived' }); expect(await found()).toEqual([])
+    expect(await answer('DELETE', `/segments/${homes.id}`)).toEqual({ ok: true, usedBy: ['No homes', 'Welcome'] })
+    expect(await answer('DELETE', `/segments/${offices.id}`)).toEqual({ ok: true, usedBy: [] })
+    const { token } = createToken(FIRST_ID, { name: 'MCP' })
+    const { result } = await (await req('POST', '/api/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'homou_projects_segments', arguments: { op: 'delete_project', id: roofs.id } } }, token)).json() as { result: { content: { text: string }[] } }
+    expect(JSON.parse(result.content[0].text)).toEqual({ ok: true, usedBy: ['No roofs'] })
+    expect(await found()).toEqual(['Left out'])
   })
 
   it('exposes homou_projects_segments via MCP and fires SSE changed topics on mutations', async () => {

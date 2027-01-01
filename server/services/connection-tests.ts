@@ -221,7 +221,7 @@ const supabaseFix = (p: { fix: string | null; url?: string }): Fix | undefined =
 
 const testEmail = (toAddress: string | null, says: string): MessageView => ({
   id: randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject: 'Test from your CRM', body: `This is the test you just started in your CRM. ${says}`, html: null, fromAddress: null, toAddress, cc: null, bcc: null,
-  provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+  provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
 })
 const ourBoxes = (provider: 'resend' | 'smtp') => { const theirs = teammates(); return db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.provider, provider)).limit(1).get() ? listMailboxes().filter(m => m.provider === provider && !theirs.has(m.id)) : [] }
 const mailFix = ({ id, fix, problem }: MailboxView): Fix => (typeof fix === 'object' && fix ? fix : { label: fix ? 'Update the login' : problem === ONLY_AT_HOME ? 'See what to do' : 'Check the connection', ...(problem !== ONLY_AT_HOME && { mailbox: id }) })

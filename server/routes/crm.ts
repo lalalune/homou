@@ -329,6 +329,7 @@ crm.get('/account', c => {
 })
 crm.patch('/account', async c => {
   const { logo, ...patch } = await body(c, input.accountInput), was = getAccount(), owner = visitorOf(c).person.role === 'owner'
+  if (visitorOf(c).apiToken && patch.ownerEmail !== undefined && patch.ownerEmail !== was.ownerEmail) throw new AppError('No API token can do this. Do it yourself in Homou.', { status: 403, code: 'no_right' })
   // With a team these are the first person's own, who signs in with that email. Registering for texts fills them in when they are empty.
   if (!alone() && (['ownerName', 'ownerEmail', 'ownerPhone', 'emailSignature'] as const).some(k => patch[k] !== undefined && patch[k] !== was[k] && (was[k] || !owner))) throw new AppError(`${nameOf(null) || 'The first person'} changes this under My profile`, { status: 403, code: 'no_right' })
   // Both can be put into messages to customers.

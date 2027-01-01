@@ -1,5 +1,6 @@
 import { ChevronDown, X, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { fitsProject } from '@shared/projects'
 import type { SegmentView } from '@shared/types'
 import { FieldInput } from '@/components/app/field-input'
 import { EmptyState } from '@/components/app/page'
@@ -11,11 +12,10 @@ import { useActiveProject, useSegments } from '@/lib/queries'
 
 export type Groups = { projectId?: string | null; segmentId?: string | null }
 const NONE: SegmentView[] = [], ALL = 'all'
-const fits = (s: SegmentView, projectId: string | null | undefined) => !projectId || !s.projectName || s.projectId === projectId
 
 export function useGroups() {
   const { projects, project, projectId, setProjectId } = useActiveProject(), [params, setParams] = useSearchParams(), asked = params.get('segment'), { data, isLoading } = useSegments()
-  const segments = useMemo(() => (data ?? NONE).filter(s => fits(s, projectId)), [data, projectId]), segment = segments.find(s => s.id === asked) ?? null, segmentId = isLoading ? asked : segment?.id ?? null
+  const segments = useMemo(() => (data ?? NONE).filter(s => fitsProject(s, projectId, projects)), [data, projectId, projects]), segment = segments.find(s => s.id === asked) ?? null, segmentId = isLoading ? asked : segment?.id ?? null
   const setSegment = useCallback((id: string | null) => setParams(p => { if (id) p.set('segment', id); else p.delete('segment'); return p }, { replace: true }), [setParams])
   const was = useRef(projectId), lost = !!asked && !segmentId
   useEffect(() => { if (lost || (asked && was.current !== projectId)) setSegment(null); was.current = projectId }, [lost, asked, projectId, setSegment])
@@ -49,7 +49,7 @@ export function NothingInGroup({ icon, what, here: { project, segment, segmentId
 
 export function GroupRows({ id, projectId, segmentId, onChange }: Groups & { id: string; onChange: (patch: Groups) => void }) {
   const { projects } = useActiveProject(), { data: all = NONE } = useSegments()
-  const project = projects.find(p => p.id === projectId), segment = all.find(s => s.id === segmentId), open = projects.filter(p => !p.archived || p === project), segments = all.filter(s => fits(s, project?.id))
+  const project = projects.find(p => p.id === projectId), segment = all.find(s => s.id === segmentId), open = projects.filter(p => !p.archived || p === project), segments = all.filter(s => fitsProject(s, project?.id, projects))
   return (
     <>
       {open.length > 0 && <DetailRow label="Project" htmlFor={`${id}-project`} empty={!project}><FieldInput id={`${id}-project`} kind="select" options={open.map(p => ({ value: p.id, label: p.archived ? `${p.name} (archived)` : p.name }))} value={project?.id} onChange={(to: string | null) => onChange({ projectId: to, ...(segment?.projectName && segment.projectId !== to && { segmentId: null }) })} /></DetailRow>}

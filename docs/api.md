@@ -131,7 +131,7 @@ An entry that came as a digest has the value `sha256:<digest>`, and the screen c
 | `GET /ai/runs/:id` | `AiRunView` |
 | `POST /ai/runs/:id/stop` | `{ ok: true }` |
 | `GET /ai/approvals?status=pending` | `ApprovalView[]` |
-| `POST /ai/approvals` `{ tool, input, contactId?, askedId? }` | `ApprovalView` (201). Puts a tool of Ask AI under For review without running it. `title` is what the CRM will do, worked out from `input`, and while it waits it is worked out again each time somebody looks |
+| `POST /ai/approvals` `{ tool, input, contactId? }` | `ApprovalView` (201). Puts a tool of Ask AI under For review without running it. It is done in the name of whoever asked, with what they may do and see, whoever says yes. 400 for a tool that only looks something up. `title` is what the CRM will do, worked out from `input`, and while it waits it is worked out again each time somebody looks |
 | `GET /ai/approvals/count` | `{ count }` pending |
 | `GET /ai/approvals/:id` | `ApprovalView` |
 | `PATCH /ai/approvals/:id` `{ args }` | `ApprovalView`. Edit before approving; checked against the tool's schema |
@@ -982,7 +982,7 @@ For outside scripts and tools. `Authorization: Bearer hm_live_<secret>` takes th
 
 - **Every token:** nothing that takes the password (marked `prove`), buys or gives back something, makes calls, connects an account, or is about signing in, the team, tokens, hosting, backups or workspaces. `ONLY_BY_HAND` in `server/lib/rights.ts`, 403 `no_right`.
 - **`outboundMode: 'always_ask'`** ("Ask me first" on screen): looking is fine. Of what changes something only `WITHOUT_ASKING` in `rights.ts` is open: making and editing contacts, companies, opportunities, tasks, notes, projects and segments, tags on contacts, locks, adding to the never-email list, a comment to the team, and an automation that is off with nobody in it. Everything else, also a route nobody thought of, answers 403 `approval_required`: send it to `POST /ai/approvals`, and a person decides. Do not disturb and what somebody agreed to cannot be loosened either, and `POST /contacts/import-csv` has to ask because nobody can look into a file: send the rows to `POST /contacts/import`. What such a token changes starts no automation and no agent.
-- **`outboundMode: 'follow_user'`** (the default, "Work without asking" on screen): the rest of what the person may do, texts and emails included. What it sends keeps to the same rules as an agent: only people who agreed to texts, and nobody on the never-email list.
+- **`outboundMode: 'follow_user'`** (the default, "Work without asking" on screen): the rest of what the person may do, texts and emails included. What it sends keeps to the same rules as an agent: only people who agreed to texts, and nobody on the never-email list. That also holds when it says yes to a draft itself, which then stays under For review with a 409, and for what it planned or changed once that is due (`tokenId` on a message).
 - **`scopes`**: `*`, `read`, or the first part of an address, such as `contacts`, `contacts:read` or `contacts:write`. Asking AI counts as writing.
 
 A token ends with `DELETE /tokens/:id`, a new password, "Sign out everywhere else", and when its person is paused, thrown out or leaves. Going back to a backup never brings one back. The log of the team has `token_made` and `token_ended`.
@@ -1032,20 +1032,20 @@ Both are optional. A project is one product or line of business, a segment one k
 
 - `GET /me` has `groups: { projects: { id, name, archived? }[], segments }` once there is one of them, so the screens ask nothing while there is none. Topic `me`.
 - The project somebody looks at is the preference `active_project`. `useActiveProject` leaves out one that was archived or deleted. What they add by hand, or import, goes into it unless the request names a `projectId`, also null. Nothing does that comes in by itself, from an API token or from AI.
-- `inGroups` in `server/services/segments.ts` keeps the two together for every record: a segment brings its project along, another project takes the segment off, and naming two that do not fit is a 400. A new opportunity without a project has the one of its pipeline, or else of its contact. Moving a segment to another project moves what is in it.
+- `inGroups` in `server/services/segments.ts` keeps the two together for every record: a segment brings its project along, another project takes the segment off, and naming two that do not fit is a 400. A new opportunity without a project has the one of its pipeline, or else of its contact. Moving a segment to another project moves what is in it, and is a 400 while something in it belongs to a third one.
 - `status` of a segment is only a label. Nothing starts or stops by it. On screen: Active, Testing, On hold (`paused`), Not now (`ignored`).
 - Deleting only sets `deletedAt`. What was in it keeps its ids, so `/back` brings all of it back. `demandScore` and `aeoScore` are for tools and on no screen.
 - `contact.project_id` and `contact.segment_id` work in the filters of contacts and saved lists, and with `company.` and `opportunity.` in front in `/many`.
 
 | Route | Returns |
 |---|---|
-| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact and opportunity counts |
+| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact and opportunity counts, and `listCount` and `workflowCount`: how many smart lists and automations use it |
 | `POST /projects` `{ name, slug?, domain?, description?, status? }` | `ProjectView` (201) |
-| `GET /projects/:id`, `PATCH /projects/:id`, `DELETE /projects/:id` | Single project view, updated project, or `{ ok: true }` |
+| `GET /projects/:id`, `PATCH /projects/:id`, `DELETE /projects/:id` | Single project view, updated project, or `{ ok: true, usedBy }`, the names of what still uses it, such as a smart list |
 | `POST /projects/:id/back`, `POST /segments/:id/back` | The one that was deleted, with everything that was in it |
-| `GET /segments?projectId=&pipelineId=&status=&includeIgnored=&search=` | `SegmentView[]` (excludes `ignored` unless `includeIgnored=true` or `status=ignored`) |
+| `GET /segments?projectId=&pipelineId=&status=&includeIgnored=&search=` | `SegmentView[]`, with the same counts (excludes `ignored` unless `includeIgnored=true` or `status=ignored`) |
 | `POST /segments` `{ name, projectId?, pipelineId?, slug?, status?, icpSummary?, disqualifiers?, demandScore?, aeoScore?, notes? }` | `SegmentView` (201) |
-| `GET /segments/:id`, `PATCH /segments/:id`, `DELETE /segments/:id` | Single segment view, updated segment, or `{ ok: true }` |
+| `GET /segments/:id`, `PATCH /segments/:id`, `DELETE /segments/:id` | Single segment view, updated segment, or `{ ok: true, usedBy }` |
 | `POST /segments/:id/status` `{ status, ignoredReason? }` | Updated `SegmentView` |
 
 ## Native MCP (`server/routes/mcp.ts`, `server/mcp/`)

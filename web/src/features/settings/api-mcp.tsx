@@ -23,7 +23,7 @@ type Made = Token & { token: string }
 
 const MODES: Record<Mode, { name: string; about: string; short: string }> = {
   follow_user: { name: 'Work without asking', about: 'It can text and email people, start automations and delete things in your name. Nobody is asked first.', short: 'Works without asking' },
-  always_ask: { name: 'Ask me first', about: 'It can look things up, and add and edit contacts, companies, opportunities, tasks and notes. Anything else, such as a text or an email, waits under For review until you say yes.', short: 'Asks you first' },
+  always_ask: { name: 'Ask me first', about: 'It can look things up, add and edit contacts, companies, opportunities, tasks, notes, projects and segments, prepare automations that are off, lock contacts and add to your never-email list. Anything else, such as a text or an email, waits under For review until you say yes.', short: 'Asks you first' },
 }
 
 export function ApiMcpSettings() {

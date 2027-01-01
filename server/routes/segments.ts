@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import { segmentInput, segmentStatusInput } from '../../shared/inputs.ts'
 import type { Segment } from '../../shared/types.ts'
+import { asSeen } from '../lib/bus.ts'
 import { body } from '../lib/http.ts'
+import { usersOf } from '../services/fields.ts'
 import { bringBackSegment, createSegment, deleteSegment, getSegment, listSegments, setSegmentStatus, updateSegment } from '../services/segments.ts'
 
 export const segmentRoutes = new Hono()
@@ -22,6 +24,7 @@ segmentRoutes.patch('/:id', async c => c.json(updateSegment(c.req.param('id'), a
 segmentRoutes.post('/:id/status', async c => c.json(setSegmentStatus(c.req.param('id'), await body(c, segmentStatusInput))))
 segmentRoutes.post('/:id/back', c => c.json(bringBackSegment(c.req.param('id'))))
 segmentRoutes.delete('/:id', c => {
-  deleteSegment(c.req.param('id'))
-  return c.json({ ok: true })
+  const id = c.req.param('id')
+  deleteSegment(id)
+  return c.json({ ok: true, usedBy: asSeen(() => usersOf(id)) })
 })

@@ -323,7 +323,7 @@ export function testEmail(workflowId: string, { to, ...ask }: EmailAsk & { to: s
   const { box, mail, footer, look, first } = draft(workflowId, ask), id = box?.id ?? 'main', provider = emailProvider({ sample: false }, id)
   const message = {
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email' as const, direction: 'out' as const, status: 'sending' as const, subject: mail.subject || '(no subject)', body: mail.text, html: mail.html, fromAddress: null, toAddress: to.trim(), cc: null, bcc: null, provider: provider.name, providerId: null,
-    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
     footer, textOnly: plainText(look, first),
   }
   return { provider, message }

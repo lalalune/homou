@@ -27,7 +27,7 @@ beforeAll(() => {
 })
 beforeEach(() => {
   asked = []; queryClient.clear()
-  sqlite.exec("delete from segments; delete from projects; delete from settings where key like 'pref_active_project%'")
+  sqlite.exec("delete from segments; delete from projects; delete from settings where key like 'pref_active_project%'; delete from smart_lists where instr(filters, '_id')")
   put('projects', { id: P, slug: 'roofs', name: 'Roofs' }); put('segments', { id: S, project_id: P, slug: 'homes', name: 'Homes', status: 'active' })
 })
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals() })
@@ -173,6 +173,15 @@ describe('the page of segments', () => {
     await click(all('[role=option]').find(o => o.textContent === 'None')!)
     await fill(document.getElementById('group-name')!, 'Offices'); await click(named('Add segment'))
     expect(last('POST', '/segments')).toEqual({ name: 'Offices', projectId: null })
+  })
+  it('asks before it deletes one that a smart list uses, and deletes any other at once', async () => {
+    put('smart_lists', { id: 'no-homes', name: 'No homes', filters: { match: 'all', conditions: [{ field: 'contact.segment_id', op: 'includes_none', value: [S] }] } }); put('segments', { id: 'offices', slug: 'offices', name: 'Offices', status: 'active' })
+    const left = () => sqlite.prepare('select name from segments where deleted_at is null order by name').pluck().all(), remove = async (name: string) => { await click(named(`More for ${name}`)); await click(named('Delete')) }, question = () => document.querySelector('[role=alertdialog]')?.textContent
+    await show(await segments(), '/segments')
+    await remove('Homes'); expect(question()).toContain('Delete the segment "Homes"?1 smart list uses it and will show the wrong people.')
+    await click(named('Cancel')); expect(left()).toEqual(['Homes', 'Offices'])
+    await remove('Offices'); expect([question(), left()]).toEqual([undefined, ['Homes']])
+    await remove('Homes'); await click(named('Delete')); expect(left()).toEqual([])
   })
   it('does not switch to a project it made, and can archive, delete and bring one back', async () => {
     const status = () => sqlite.prepare('select status from projects where id = ? and deleted_at is null').pluck().get(P), pick = async (what: string) => { await click(named('More for Roofs')); await click(named(what)) }

@@ -61,7 +61,7 @@ const LINE = ' · '
 /** What goes out has no contact and no conversation. */
 const blank = (now: number) => ({
   id: crypto.randomUUID(), conversationId: '', contactId: '', direction: 'out' as const, status: 'sending' as const, cc: null, bcc: null, providerId: null, rfcMessageId: null, error: null, source: 'me' as const, runId: null, workflowId: null, stepId: null,
-  memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: [],
+  memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: [],
 })
 async function byEmail(p: Person, now: number) {
   const due = db.select().from(notifications).where(and(eq(notifications.memberId, p.id), eq(notifications.mail, 'due'), unread(), gt(notifications.createdAt, now - DAY))).orderBy(notifications.createdAt).all(), noise = due.filter(forEverybody), rows = due.filter(n => !noise.includes(n))

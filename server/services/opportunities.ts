@@ -18,7 +18,7 @@ import { assertFresh, edited } from './lists.ts'
 import { forMe, memberOf, whoseOnly } from './members.ts'
 import { chosenProject } from './projects.ts'
 import { hasWords } from './search.ts'
-import { inGroups } from './segments.ts'
+import { inGroups, projectFor } from './segments.ts'
 import { deleteOpportunities } from './trash.ts'
 
 // ---- Pipelines ----
@@ -188,8 +188,8 @@ export function createOpportunity({ contactName, companyName, ...input }: Opport
   if (!typed && !input.contactId && !contactName?.trim()) throw new AppError('Opportunity needs a name')
   // Together, so a person who turns out to be here already does not leave an empty company behind.
   db.transaction(() => {
-    if (companyName?.trim()) input.companyId = findOrCreateCompany(companyName.trim())
-    if (contactName?.trim()) input.contactId = createContact({ ...typedPerson(contactName.trim()), companyId: input.companyId }).id
+    if (companyName?.trim()) input.companyId = findOrCreateCompany(companyName.trim(), undefined, projectFor(input))
+    if (contactName?.trim()) input.contactId = createContact({ ...typedPerson(contactName.trim()), companyId: input.companyId, projectId: projectFor(input) }).id
   })
   const contact = input.contactId ? db.select().from(contacts).where(eq(contacts.id, input.contactId)).get()! : null
   const top = db.select({ p: sql<number | null>`min(${opportunities.position})` }).from(opportunities).where(eq(opportunities.stageId, spot.stageId)).get()?.p ?? 1

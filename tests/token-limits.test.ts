@@ -12,12 +12,14 @@ import { ruleOf } from '../server/lib/rights.ts'
 import { NO_TOKEN } from '../server/mcp/server.ts'
 import { noteConsent } from '../server/services/consent.ts'
 import { createContact, getContact, updateContact } from '../server/services/contacts.ts'
+import { getMessage } from '../server/services/conversations.ts'
 import { hear, throwOut } from '../server/services/logins.ts'
 import { alone } from '../server/services/members.ts'
+import { deliverDue } from '../server/services/messages.ts'
 import { createToken, revokeToken, verifyToken, type OutboundMode } from '../server/services/tokens.ts'
 import { createWorkflow } from '../server/workflows/store.ts'
 import { FIRST_ID } from '../shared/team.ts'
-import { ALL, ask, changeKim, KIM, makeTeam, NOW, put, SETS, SHARED, signIn } from './team-world.ts'
+import { ADA, ALL, ask, changeKim, KIM, makeTeam, NOW, put, SETS, SHARED, signIn } from './team-world.ts'
 
 const make = (who: string, outboundMode: OutboundMode = 'always_ask', scopes?: string[]) => createToken(who, { name: 'A tool', outboundMode, scopes })
 const call = (token: string | null, method: string, address: string, body?: unknown, headers: Record<string, string> = {}) => app.request(`http://localhost:4747/api${address}`, {
@@ -45,6 +47,11 @@ describe('alone', () => {
     const { id } = make(FIRST_ID), file = new Database(path.join(BACKUP_DIR, await backupNow()))
     expect([sqlite.prepare('select count(*) from api_tokens where id = ?').pluck().get(id), file.prepare('select count(*) from api_tokens').pluck().get()]).toEqual([1, 0])
     file.close()
+  })
+  it('leaves the email the owner signs in with to the owner', async () => {
+    const { token } = make(FIRST_ID, 'follow_user')
+    expect(await read(await call(token, 'PATCH', '/account', { ownerEmail: 'new@example.com' }))).toMatchObject(HAND)
+    expect((await call(token, 'PATCH', '/account', { website: 'https://example.com' })).status).toBe(200)
   })
   it('opens MCP to nobody without a token, and says where to make one', async () => {
     for (const res of [await call(null, 'GET', '/mcp'), await call(null, 'POST', '/mcp', {}), await call(null, 'POST', '/mcp', {}, { 'x-crm': '1' }), await call(null, 'POST', '/mcp', {}, { authorization: 'Bearer <your token>' })]) expect(await read(res)).toEqual({ status: 401, code: 'signed_out', error: NO_TOKEN })
@@ -129,6 +136,34 @@ describe('with a team', () => {
     expect((await write('email')).status).toBe(200)
     expect((await call(usual.token, 'POST', '/blocklist', { values: ['pat@example.com'], reason: 'manual' })).status).toBe(200)
     expect(await write('email')).toMatchObject({ status: 409, code: 'never_email' })
+  })
+  it('cannot say yes to its own text or email to get past that', async () => {
+    const lee = createContact({ name: 'Lee Example', phone: '+14155550187', email: 'lee@example.com' })
+    noteConsent(lee.id, { how: 'you', phone: '+14155550187', info: false, marketing: false })
+    expect((await call(free, 'POST', '/blocklist', { values: ['lee@example.com'], reason: 'manual' })).status).toBe(200)
+    for (const [tool, input, code] of [['send_sms', { contactId: lee.id, body: 'Hello' }, 'no_consent'], ['send_email', { contactId: lee.id, subject: 'Hello', body: 'Hello' }, 'never_email']] as const) {
+      const { id } = await (await call(free, 'POST', '/ai/approvals', { tool, input })).json() as { id: string }, yes = `/ai/approvals/${id}/approve`
+      expect(await read(await call(free, 'POST', yes, {}))).toMatchObject({ status: 409, code })
+      expect(await (await ask(FIRST_ID, 'POST', yes, {})).json()).toMatchObject({ status: 'approved' })
+    }
+  })
+  it('keeps to the never-email list when what it planned is due, and when it changes something planned', async () => {
+    const kit = createContact({ name: 'Kit Example', email: 'kit@example.com' }), mail = { contactId: kit.id, channel: 'email', subject: 'Hello', body: 'Hello', scheduledAt: Date.now() + 3_600_000 }
+    const [its, mine] = [await call(free, 'POST', '/messages', mail), await ask(FIRST_ID, 'POST', '/messages', mail)], [{ id }, { id: own }] = [await its.json() as { id: string }, await mine.json() as { id: string }]
+    expect((await call(free, 'POST', '/blocklist', { values: ['kit@example.com'], reason: 'manual' })).status).toBe(200)
+    expect(await read(await call(free, 'PATCH', `/messages/${own}/scheduled`, { body: 'Hi' }))).toMatchObject({ status: 409, code: 'never_email' })
+    sqlite.prepare('update messages set scheduled_at = ? where id in (?, ?)').run(Date.now() - 1000, id, own)
+    await deliverDue()
+    expect([id, own].map(m => { const { status, error } = getMessage(m); return [status, error] })).toEqual([['failed', expect.stringContaining('nothing automatic writes there')], ['sent', null]])
+  })
+  it('does what was asked for with the eyes of whoever asked', async () => {
+    expect(await read(await ask(KIM, 'POST', '/ai/approvals', { tool: 'find_contacts', input: { limit: 50 } }))).toMatchObject({ status: 400 })
+    const filters = { match: 'all', conditions: [{ field: 'contact.tag_ids', op: 'includes_any', value: [SHARED.tag] }] }
+    const { id } = await (await ask(KIM, 'POST', '/ai/approvals', { tool: 'tag_people', input: { filters, add: ['asked by Kim'] } })).json() as { id: string }
+    expect((await (await ask(KIM, 'GET', '/ai/approvals?status=pending')).json() as { id: string }[]).map(a => a.id)).toContain(id)
+    expect((await ask(ADA, 'POST', `/ai/approvals/${id}/approve`, {})).status).toBe(200)
+    const tagged = sqlite.prepare("select contact_id from contact_tags join tags on tags.id = tag_id where tags.name = 'asked by Kim'").pluck().all()
+    expect([SETS.kim, SETS.sam, SETS.nobody].map(s => tagged.includes(s.contact))).toEqual([true, false, false])
   })
   it('starts no automation and no agent with what it changes', async () => {
     const heard: [string, number][] = []

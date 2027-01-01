@@ -2,6 +2,7 @@ import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from 
 import type { ApprovalView } from '../../shared/ai.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { AiRun, Approval } from '../../shared/types.ts'
+import { sells } from '../../shared/widget.ts'
 import { agents, aiRuns, approvals, conversations, db, hiddenFrom, messages, notifications, withDeleted, workflowLogs, workflowRuns, workflows } from '../db/index.ts'
 import { asCrm, changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
@@ -12,6 +13,7 @@ import { markSeen, notify } from '../services/activity.ts'
 import { contactsById, getContact } from '../services/contacts.ts'
 import { getActiveLock, sayLocked } from '../services/locks.ts'
 import { mailboxEmails } from '../services/mailboxes.ts'
+import { assertToolMaySend, type SendInput } from '../services/messages.ts'
 import { acting, alone, eyesOf, isHere, nameOf, team } from '../services/members.ts'
 import { ai } from '../lib/ai-hooks.ts'
 import { findTool, getTool, parseArgs, toMs } from './all-tools.ts'
@@ -40,14 +42,16 @@ export function requestApproval(input: ApprovalInput): Approval {
   return row
 }
 
-export function stageApproval(input: { tool: string; input?: Record<string, unknown>; args?: Record<string, unknown>; contactId?: string | null; askedId?: string | null }): ApprovalView {
+export function stageApproval(input: { tool: string; input?: Record<string, unknown>; args?: Record<string, unknown>; contactId?: string | null }): ApprovalView {
   const tool = getTool(input.tool)
+  if (tool.risk === 'read') throw new AppError(`"${tool.label}" only looks something up, so nobody has to say yes to it`)
   const raw = { ...(input.args ?? input.input ?? {}) }
   if (input.contactId && raw.contactId === undefined && 'contactId' in tool.input.shape) raw.contactId = input.contactId
   const args = parseArgs(tool, raw)
   const contactId = typeof args.contactId === 'string' ? args.contactId : null
   if (contactId) getContact(contactId)
-  const row = requestApproval({ tool: tool.name, args, title: tool.title(args), contactId, askedId: input.askedId ?? null })
+  assertMay(tool, args)
+  const row = requestApproval({ tool: tool.name, args, title: tool.title(args), contactId, askedId: currentActor().by ?? null })
   return approvalView(row.id)
 }
 const REVIEW = '/review'
@@ -117,15 +121,17 @@ const claim = (id: string, status: Approval['status'], decidedId: string | null 
 /** In whose name what it asks for is done: whoever asked for it in a chat or started the agent by hand, and not whoever says yes. Null: an agent or an automation by itself. */
 function askerOf(a: Approval): string | null {
   const run = a.runId ? asCrm(() => db.select({ memberId: aiRuns.memberId, agentId: aiRuns.agentId }).from(aiRuns).where(eq(aiRuns.id, a.runId!)).get()) : null
-  return run ? run.memberId ?? (run.agentId || alone() ? null : FIRST_ID) : null
+  if (run) return run.memberId ?? (run.agentId || alone() ? null : FIRST_ID)
+  return a.agentId || asCrm(() => askers([a.id])).size ? null : a.askedId ?? (alone() ? null : FIRST_ID)
 }
 /** A yes needs what doing it by hand would need. It is then done in the name of whoever asked, so a list of two people does not become everybody because an admin sees more. */
 export async function approve(id: string, opts: { always?: boolean } = {}): Promise<ApprovalView> {
   let a = get(id)
   const tool = getTool(a.tool)
   if (a.status === 'pending') assertMay(tool, a.args)
-  const lock = a.status === 'pending' && ['send_sms', 'send_email'].includes(a.tool) ? getActiveLock(String(a.args.contactId)) : null
+  const sends = ['send_sms', 'send_email'].includes(a.tool), lock = a.status === 'pending' && sends ? getActiveLock(String(a.args.contactId)) : null
   if (lock) throw new AppError(`This contact is ${sayLocked(lock)}. The draft stays here, so you can say yes after that or once they are unlocked.`, { status: 409, code: 'lease_held' })
+  if (a.status === 'pending' && sends && currentActor().token) assertToolMaySend({ ...a.args as SendInput, offer: !!a.args.offer || sells(String(a.args.body)) }, a.tool === 'send_sms' ? 'sms' : 'email')
   // The time it was planned for went by while it waited, so a yes means now.
   if (a.status === 'pending' && a.args.scheduledAt && toMs(String(a.args.scheduledAt)) < Date.now()) { editApproval(id, { scheduledAt: undefined }); a = get(id) }
   if (opts.always) {
@@ -140,7 +146,7 @@ export async function approve(id: string, opts: { always?: boolean } = {}): Prom
   if (a.tool === 'delete_record' && a.args.type === 'contact') a = keepHistory(a, String(a.args.id))
   let status: Approval['status'] = 'approved', result: string
   // The message gets the id of the yes, so an answer you approved can be told from one that went out by itself.
-  const args = ['send_sms', 'send_email'].includes(a.tool) ? { ...a.args, id } : a.args
+  const args = sends ? { ...a.args, id } : a.args
   const runId = a.runId ?? asCrm(() => askers([id])).get(id)?.runId
   try { result = await inTheirName(askerOf(a), false, () => runAs({ actor: a.runId || a.agentId ? 'agent' : 'workflow', runId, depth: 1, ...(a.agentId && !getSetting<{ byHand?: boolean }>(heldKey(a.runId!))?.byHand && { alone: false }) }, () => useAs(tool, args, { agentId: a.agentId, runId: a.runId }))) }
   catch (err) { status = 'failed'; result = err instanceof Error ? err.message : String(err) }

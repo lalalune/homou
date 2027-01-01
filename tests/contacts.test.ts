@@ -494,9 +494,9 @@ describe('live updates', () => {
     expect(await news(() => { deleteContacts([kim.id]) })).toEqual(expect.arrayContaining([...named, 'messages', 'agents']))
     stop()
   })
-  it('refreshes what the warning before deleting a tag counts', async () => {
+  it('refreshes what the warning before deleting a tag, a project or a segment counts', async () => {
     const seen: string[] = [], settle = () => new Promise(r => setTimeout(r, 80)), stop = onChanged(topics => { seen.push(...topics) })
-    const news = async (change: () => void) => { await settle(); seen.length = 0; change(); await settle(); return seen.includes('tags') }
+    const news = async (change: () => void) => { await settle(); seen.length = 0; change(); await settle(); return ['tags', 'projects', 'segments'].every(t => seen.includes(t)) }
     let list = '', workflow = ''
     expect(await news(() => { list = saveSmartList({ name: 'Live list' }).id })).toBe(true)
     expect(await news(() => deleteSmartList(list))).toBe(true)

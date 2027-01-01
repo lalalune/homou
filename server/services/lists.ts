@@ -27,7 +27,7 @@ export function saveSmartList(input: Partial<SmartListView> & { id?: string }): 
     : Object.keys(values).length ? db.update(smartLists).set(values).where(eq(smartLists.id, id)).returning().get() : old
   if (!row) throw notFound('List')
   if (sort !== undefined) { const { [row.id]: _old, ...rest } = sorts(); setSetting('list_sorts', sort ? { ...rest, [row.id]: sort } : rest) }
-  changed('lists', 'tags')
+  changed('lists', 'tags', 'projects', 'segments')
   return { ...row, sort: sorts()[row.id] ?? null }
 }
 export function orderSmartLists(ids: string[]) {
@@ -39,7 +39,7 @@ export function deleteSmartList(id: string) {
   db.delete(smartLists).where(eq(smartLists.id, id)).run()
   const { [id]: _gone, ...rest } = sorts()
   setSetting('list_sorts', rest)
-  changed('lists', 'tags')
+  changed('lists', 'tags', 'projects', 'segments')
 }
 
 export const listTemplates = (channel?: Template['channel']) => db.select().from(templates).where(channel ? eq(templates.channel, channel) : undefined).orderBy(inOrder(templates.name)).all()

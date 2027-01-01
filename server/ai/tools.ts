@@ -160,7 +160,7 @@ add({
 // ---- Change the CRM ----
 
 // Whose something is only changes with a tool of its own, which is there with a team.
-const companyPatch = companyInput.omit({ assignedId: true })
+const companyPatch = companyInput.omit({ assignedId: true, domain: true, projectId: true, segmentId: true })
 const contactPatch = contactInput.omit({ assignedId: true, dnd: true, aiMode: true, tags: true, companyId: true, additionalEmails: true, additionalPhones: true })
 add({
   name: 'create_contact', label: 'Add a contact', group: 'Contacts', risk: 'write', description: 'Adds a person. Search first so nobody is added twice.',
@@ -207,7 +207,7 @@ add({
   title: ({ taskId, done, dueAt, ...rest }) => { const t = getTask(taskId).title, more = changedList({ ...rest, dueAt: dueAt && when(dueMs(dueAt)) }); return `${done ? 'Mark done' : done === false ? 'Reopen' : 'Update'} "${t}"${more ? `: ${more}` : ''}` },
   run: ({ taskId, done, dueAt, ...a }) => { updateTask(taskId, { ...a, ...(dueAt ? { dueAt: dueMs(dueAt) } : {}), ...(done === undefined ? {} : { completedAt: done ? Date.now() : null }) }); return 'Task updated' },
 })
-const dealFields = opportunityInput.omit({ assignedId: true, valueCents: true, expectedCloseAt: true, position: true }).extend({ value: z.number().min(0).optional().describe('1500 is $1,500'), stageId: id.optional().describe('Stage id or exact name'), expectedCloseAt: time.optional() })
+const dealFields = opportunityInput.omit({ assignedId: true, projectId: true, segmentId: true, valueCents: true, expectedCloseAt: true, position: true }).extend({ value: z.number().min(0).optional().describe('1500 is $1,500'), stageId: id.optional().describe('Stage id or exact name'), expectedCloseAt: time.optional() })
 add({
   name: 'create_opportunity', label: 'Create an opportunity', group: 'Opportunities', risk: 'write', description: 'Adds a deal to a pipeline.', input: dealFields,
   title: a => `Create the opportunity "${a.name ?? who(a.contactId)}"${a.value ? ` worth ${money(a.value * 100)}` : ''}`,

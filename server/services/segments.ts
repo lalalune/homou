@@ -1,9 +1,9 @@
-import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import type { Segment, SegmentView } from '../../shared/types.ts'
 import { companies, contacts, db, opportunities, pipelines, projects, segments } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
-import { chosenProject, projectThere, slugify } from './projects.ts'
+import { chosenProject, projectThere, slugify, usesOf } from './projects.ts'
 import { foundIn, inOrder } from './search.ts'
 
 export type SegmentInput = Partial<Omit<Segment, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'>>
@@ -17,10 +17,11 @@ function toViews(rows: Segment[]): SegmentView[] {
   const pipelineNames = new Map(db.select({ id: pipelines.id, name: pipelines.name }).from(pipelines).all().map(r => [r.id, r.name]))
   const companyCounts = new Map(db.select({ id: companies.segmentId, n: sql<number>`count(*)` }).from(companies).where(isNotNull(companies.segmentId)).groupBy(companies.segmentId).all().map(r => [r.id, r.n]))
   const contactCounts = new Map(db.select({ id: contacts.segmentId, n: sql<number>`count(*)` }).from(contacts).where(isNotNull(contacts.segmentId)).groupBy(contacts.segmentId).all().map(r => [r.id, r.n]))
-  const oppCounts = new Map(db.select({ id: opportunities.segmentId, n: sql<number>`count(*)` }).from(opportunities).where(isNotNull(opportunities.segmentId)).groupBy(opportunities.segmentId).all().map(r => [r.id, r.n]))
+  const oppCounts = new Map(db.select({ id: opportunities.segmentId, n: sql<number>`count(*)` }).from(opportunities).where(isNotNull(opportunities.segmentId)).groupBy(opportunities.segmentId).all().map(r => [r.id, r.n])), uses = usesOf(segments)
 
   return rows.map(s => ({
     ...s,
+    ...uses.get(s.id)!,
     projectName: s.projectId ? projectNames.get(s.projectId) ?? null : null,
     pipelineName: s.pipelineId ? pipelineNames.get(s.pipelineId) ?? null : null,
     companyCount: companyCounts.get(s.id) ?? 0,
@@ -56,6 +57,7 @@ export function inGroups<T extends Groups>(input: T, before?: Groups, near: (str
   if (segment?.id) return { ...input, projectId: segment.id }
   return before ? input : { ...input, projectId: chosenProject() ?? near.map(projectThere).find(Boolean) ?? null }
 }
+export const projectFor = ({ projectId, segmentId }: Groups) => inGroups({ projectId, segmentId }).projectId
 
 export type SegmentQuery = {
   projectId?: string
@@ -130,6 +132,11 @@ export function updateSegment(id: string, input: SegmentInput): SegmentView {
   if (input.aeoScore !== undefined) values.aeoScore = input.aeoScore ?? null
   if (input.notes !== undefined) values.notes = input.notes?.trim() || null
   const moved = values.projectId && values.projectId !== before.projectId ? values.projectId : null
+  if (moved) {
+    const elsewhere = db.select({ id: projects.id }).from(projects).where(and(isNull(projects.deletedAt), ne(projects.id, moved), before.projectId ? ne(projects.id, before.projectId) : undefined))
+    const n = [contacts, companies, opportunities].reduce((sum, table) => sum + db.select({ n: sql<number>`count(*)` }).from(table as typeof contacts).where(and(eq(table.segmentId, id), inArray(table.projectId, elsewhere))).get()!.n, 0)
+    if (n) throw new AppError(n === 1 ? '1 record in this segment belongs to another project. Move it or take it out of the segment first.' : `${n} records in this segment belong to another project. Move them or take them out of the segment first.`)
+  }
   if (Object.keys(values).length) {
     db.transaction(tx => {
       tx.update(segments).set(values).where(eq(segments.id, id)).run()

@@ -2,6 +2,7 @@ import { Archive, ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { ProjectView, Segment, SegmentView } from '@shared/types'
+import { useConfirm } from '@/components/app/confirm'
 import { FieldInput } from '@/components/app/field-input'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,7 +14,7 @@ import { DetailField, DetailRow } from '@/features/contacts/detail-fields'
 import { NameInput } from '@/features/contacts/name-input'
 import { useMay } from '@/features/records/assign'
 import { showError } from '@/lib/api'
-import { plural } from '@/lib/format'
+import { plural, usesText } from '@/lib/format'
 import { useActiveProject, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { archiveProject, deleteGroup, makeGroup, patchGroup, type Kind } from './data'
@@ -22,12 +23,14 @@ export const STATUSES: Record<Segment['status'], { label: string; dot: string }>
 export const StatusDot = ({ status }: { status: Segment['status'] }) => <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-muted-foreground"><span className={cn('size-1.5 rounded-full', STATUSES[status].dot)} />{STATUSES[status].label}</span>
 
 export function GroupMenu({ kind, group, onGone }: { kind: Kind; group: SegmentView | ProjectView; onGone: () => void }) {
+  const confirm = useConfirm(), uses = usesText(group)
+  const remove = async () => { if (!uses || (await confirm({ title: `Delete the ${kind === 'segments' ? 'segment' : 'project'} "${group.name}"?`, description: uses, action: 'Delete', destructive: true }))) await deleteGroup(kind, group, onGone) }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`More for ${group.name}`} className="text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {kind === 'projects' && <>{group.status === 'archived' ? <DropdownMenuItem onSelect={() => void patchGroup('projects', group.id, { status: 'active' })}><ArchiveRestore />Bring back</DropdownMenuItem> : <DropdownMenuItem onSelect={() => void archiveProject(group)}><Archive />Archive</DropdownMenuItem>}<DropdownMenuSeparator /></>}
-        <DropdownMenuItem variant="destructive" onSelect={() => void deleteGroup(kind, group, onGone)}><Trash2 />Delete</DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" onSelect={() => void remove()}><Trash2 />Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

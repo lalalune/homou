@@ -73,6 +73,7 @@ ALTER TABLE `contacts` ADD `project_id` text REFERENCES projects(id) ON DELETE s
 ALTER TABLE `contacts` ADD `segment_id` text REFERENCES segments(id) ON DELETE set null;--> statement-breakpoint
 CREATE INDEX `contacts_project` ON `contacts` (`project_id`);--> statement-breakpoint
 CREATE INDEX `contacts_segment` ON `contacts` (`segment_id`);--> statement-breakpoint
+ALTER TABLE `messages` ADD `token_id` text;--> statement-breakpoint
 ALTER TABLE `opportunities` ADD `project_id` text REFERENCES projects(id) ON DELETE set null;--> statement-breakpoint
 ALTER TABLE `opportunities` ADD `segment_id` text REFERENCES segments(id) ON DELETE set null;--> statement-breakpoint
 CREATE INDEX `opps_project` ON `opportunities` (`project_id`);--> statement-breakpoint

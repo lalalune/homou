@@ -164,8 +164,9 @@ export type KnowledgeChunk = typeof knowledgeChunks.$inferSelect
 export type Notification = typeof notifications.$inferSelect
 
 /** What list and detail endpoints return: the row plus the related names the UI always needs. */
-export type ProjectView = Project & { pipelineCount: number; segmentCount: number; activeSegmentCount: number; companyCount: number; contactCount: number; opportunityCount: number }
-export type SegmentView = Segment & { projectName: string | null; pipelineName: string | null; companyCount: number; contactCount: number; opportunityCount: number }
+type Uses = { workflowCount: number; listCount: number }
+export type ProjectView = Project & Uses & { pipelineCount: number; segmentCount: number; activeSegmentCount: number; companyCount: number; contactCount: number; opportunityCount: number }
+export type SegmentView = Segment & Uses & { projectName: string | null; pipelineName: string | null; companyCount: number; contactCount: number; opportunityCount: number }
 export type ContactView = Contact & { name: string; companyName: string | null; tags: Tag[] }
 export type CompanyView = Company & { contactCount: number; openValueCents: number }
 export type OpportunityView = Opportunity & { contactName: string | null; contactEmail: string | null; contactPhone: string | null; contactAssignedId: string | null; companyName: string | null; stageName: string; stageColor: string; pipelineName: string }

@@ -136,7 +136,7 @@ export function createWorkflow(input: WorkflowInput, was?: Workflow): Workflow {
   assertOurs({ draft, settings }, was)
   const row = db.insert(workflows).values({ memberId: currentActor().by, name: input.name, description: input.description, folder: input.folder || null, draft, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
   openLists(draft)
-  changed('workflows', 'tags', 'mailboxes')
+  changed('workflows', 'tags', 'projects', 'segments', 'mailboxes')
   return row
 }
 const rhythm = ({ sending: s }: WorkflowSettings) => (s ? JSON.stringify([s.windows, s.timezone, s.startDate, s.endDate]) : null)
@@ -160,7 +160,7 @@ export function saveWorkflow(id: string, { graph, settings: change, list: _list,
     if (rhythm(settings) !== rhythm(before.settings)) rewait(id)
     if (settings.email?.sharesSince !== before.settings.email?.sharesSince) dealAgain(getWorkflow(id))
   }
-  changed('workflows', 'tags', ...(settings ? ['mailboxes', 'workflow-runs'] : []))
+  changed('workflows', 'tags', 'projects', 'segments', ...(settings ? ['mailboxes', 'workflow-runs'] : []))
   return getWorkflow(id)
 }
 export function duplicateWorkflow(id: string) {
@@ -244,7 +244,7 @@ export function deleteWorkflow(id: string) {
   db.delete(workflows).where(eq(workflows.id, id)).run()
   removeSetting(dripKey(id))
   db.delete(turns).where(sql`${turns.listId} like ${`${id}/%`}`).run()
-  changed('workflows', 'workflow-runs', 'tags')
+  changed('workflows', 'workflow-runs', 'tags', 'projects', 'segments')
 }
 
 /** Tags, stages, calendars and so on that a workflow still points to after they were deleted. */

@@ -3,6 +3,7 @@ import { format } from 'date-fns'
 import { eq } from 'drizzle-orm'
 import { NO_VALUE_OPERATORS, OPERATOR_LABELS } from '../../shared/conditions.ts'
 import { contactFields, opportunityFields, type FieldDef } from '../../shared/fields.ts'
+import { fitsProject, shownPipeline } from '../../shared/projects.ts'
 import type { ConditionGroup } from '../../shared/types.ts'
 import { aiRuns, db } from '../db/index.ts'
 import { getAccount, getPref } from '../lib/settings.ts'
@@ -19,7 +20,9 @@ import { mailboxEmails } from '../services/mailboxes.ts'
 import { acting, alone, firstPerson, memberOf } from '../services/members.ts'
 import { needsForAi } from '../services/needs.ts'
 import { getOpportunity, listOpportunities, listPipelines } from '../services/opportunities.ts'
+import { groupsInUse } from '../services/projects.ts'
 import { todayView } from '../services/reports.ts'
+import { listSegments } from '../services/segments.ts'
 import { listTags } from '../services/tags.ts'
 import { listNotes, listTasks } from '../services/tasks.ts'
 import { widgetView } from '../services/widget.ts'
@@ -53,6 +56,13 @@ export function filterText(group: ConditionGroup | undefined, object: 'contact' 
     const f = fields.find(x => x.path === c.field), said = [c.value].flat().map(v => f?.options?.find(o => o.value === v)?.label ?? String(v)).join(', ')
     return `${f?.label ?? c.field} ${OPERATOR_LABELS[c.op]}${NO_VALUE_OPERATORS.includes(c.op) ? '' : ` ${inline(said)}`}`
   }).join(group.match === 'any' ? ' or ' : ' and ')
+}
+
+function groupsShown(query: URLSearchParams) {
+  const projects = groupsInUse()?.projects ?? [], project = projects.find(p => p.id === getPref('active_project') && !p.archived), asked = query.get('segment')
+  const segment = asked ? listSegments({ includeIgnored: true }).find(s => s.id === asked && fitsProject(s, project?.id, projects)) : undefined
+  const names = [project && `the project "${inline(project.name, 60)}" (project_id ${project.id})`, segment && `the segment "${inline(segment.name, 60)}" (segment_id ${segment.id})`].filter(Boolean).join(' and ')
+  return { projects, only: { projectId: project?.id, segmentId: segment?.id }, within: names && `only those in ${names}` }
 }
 
 // ---- Home and chat ----
@@ -105,8 +115,8 @@ describe('/conversations/:id', ({ id }, query) => {
 describe('/contacts', (_, query) => {
   const saved = listSmartLists('contact').find(l => l.id === query.get('list')), filters = finished(parse(query.get('filters')) ?? saved?.filters), search = query.get('q') ?? undefined
   const [by, dir] = query.get('sort')?.split(':') ?? (saved?.sort ? [saved.sort.by, saved.sort.dir] : ['createdAt', 'desc'])
-  const cold = query.get('list') === 'cold', { total, rows } = listContacts({ search, filters, sort: by, dir: dir === 'desc' ? 'desc' : 'asc', limit: 25, ...(cold && { cold: 'only' as const }) }), said = filterText(filters, 'contact')
-  const name = cold ? 'cold leads, people who are only here because an automation writes to them' : saved ? `the list "${inline(saved.name)}"` : 'all contacts'
+  const { only, within } = groupsShown(query), cold = query.get('list') === 'cold', { total, rows } = listContacts({ ...only, search, filters, sort: by, dir: dir === 'desc' ? 'desc' : 'asc', limit: 25, ...(cold && { cold: 'only' as const }) }), said = filterText(filters, 'contact')
+  const name = [cold ? 'cold leads, people who are only here because an automation writes to them' : saved ? `the list "${inline(saved.name)}"` : !within && 'all contacts', within].filter(Boolean).join(', ')
   const text = `Contacts, ${name}${said ? `, filtered on: ${said}` : ''}${search ? `, searching for "${inline(search)}"` : ''}. ${plural(total, 'person', 'people')}${total > rows.length ? `, the first ${rows.length} are` : ''}:\n${list(rows.map(c => [contactLink(c), c.type, inline(c.companyName, 50), c.tags.map(t => inline(t.name, 30)).join('/'), c.lastActivityAt && `last active ${when(c.lastActivityAt)}`].filter(Boolean).join(', ')), 'Nobody.')}`
   const open = query.get('open')
   if (open) { const s = person(open, { where: 'Open in a side panel over the contact list:', messages: 6, notes: true }); return { ...s, text: `${s.text}\n\nBehind it: contacts, ${name}, ${total} in total.` } }
@@ -115,8 +125,8 @@ describe('/contacts', (_, query) => {
 describeOverlay('contact', id => person(id, { where: 'Open in a side panel:', messages: 6, notes: true }))
 describe('/contacts/:id', ({ id }) => person(id, { where: 'The page of', messages: 10, notes: true }))
 describe('/companies', (_, query) => {
-  const search = query.get('q') ?? undefined, cold = query.get('list') === 'cold', saved = getPref<{ by: string; dir: 'asc' | 'desc' }>('company_sort'), { total, rows, cold: others } = queryCompanies({ search, cold, sort: saved?.by, dir: saved?.dir, limit: 25 })
-  return { label: 'Companies', text: `Companies${cold ? ' that are only here because of cold leads' : ''}${search ? `, searching for "${inline(search)}"` : ''}: ${total}${total > rows.length ? `, the first ${rows.length} are` : ''}.${others ? ` ${others} more are only here because of cold leads, and left out.` : ''}\n${list(rows.map(c => `${link(c.name, `/companies/${c.id}`)} ${[inline(c.industry, 40), plural(c.contactCount, 'contact'), `${money(c.openValueCents)} open`].filter(Boolean).join(', ')}`), 'None yet.')}`, ideas: ['Which company is worth the most to us?', 'Which companies have gone quiet?'] }
+  const { only, within } = groupsShown(query), search = query.get('q') ?? undefined, cold = query.get('list') === 'cold', saved = getPref<{ by: string; dir: 'asc' | 'desc' }>('company_sort'), { total, rows, cold: others } = queryCompanies({ ...only, search, cold, sort: saved?.by, dir: saved?.dir, limit: 25 })
+  return { label: 'Companies', text: `Companies${cold ? ' that are only here because of cold leads' : ''}${within && `, ${within}`}${search ? `, searching for "${inline(search)}"` : ''}: ${total}${total > rows.length ? `, the first ${rows.length} are` : ''}.${others ? ` ${others} more are only here because of cold leads, and left out.` : ''}\n${list(rows.map(c => `${link(c.name, `/companies/${c.id}`)} ${[inline(c.industry, 40), plural(c.contactCount, 'contact'), `${money(c.openValueCents)} open`].filter(Boolean).join(', ')}`), 'None yet.')}`, ideas: ['Which company is worth the most to us?', 'Which companies have gone quiet?'] }
 })
 function company(id: string, where: string): Screen {
   const c = getCompany(id), people = listContacts({ companyId: id, limit: 30 }), notes = listNotes({ companyId: id }).slice(0, 5)
@@ -136,15 +146,15 @@ describeOverlay('company', id => company(id, 'Open in a side panel:'))
 // ---- Selling ----
 
 describe('/opportunities', (_, query) => {
-  const all = listPipelines(), p = all.find(x => x.id === query.get('pipeline')) ?? all.find(x => x.id === getPref('opportunities_pipeline')) ?? all[0]
+  const { projects, only, within } = groupsShown(query), p = shownPipeline(listPipelines(), { asked: query.get('pipeline'), saved: getPref('opportunities_pipeline'), projectId: only.projectId, projects })
   if (!p) return { label: 'Opportunities', text: 'Opportunities. There is no pipeline yet.' }
   const status = (['won', 'lost', 'abandoned', 'open'] as const).find(s => s === query.get('status')), filters = finished(parse(query.get('filters'))), search = query.get('q') ?? undefined, said = filterText(filters, 'opportunity')
-  const rows = listOpportunities({ pipelineId: p.id, status: query.get('status') === 'all' ? undefined : status ?? 'open', filters, search }), now = Date.now()
+  const rows = listOpportunities({ ...only, pipelineId: p.id, status: query.get('status') === 'all' ? undefined : status ?? 'open', filters, search }), now = Date.now()
   const stages = p.stages.map(s => { const here = rows.filter(o => o.stageId === s.id); return `${s.name} (stageId ${s.id}): ${here.length}, ${money(here.reduce((n, o) => n + o.valueCents, 0))}` })
   const deals = rows.toSorted((a, b) => b.valueCents - a.valueCents).map(o => `${link(o.name, `/opportunities?deal=${o.id}`)} ${money(o.valueCents)}, ${o.stageName} for ${plural(Math.floor((now - o.stageChangedAt) / 86_400_000), 'day')}${o.contactName ? `, ${inline(o.contactName, 60)}` : ''}`)
   return {
     label: `${p.name} pipeline`, ideas: ['Which opportunities are stuck?', 'What is most likely to close this month?', 'Which open opportunities have no task?'],
-    text: `Opportunities in the pipeline "${p.name}" (pipelineId ${p.id}), ${query.get('status') === 'all' ? 'every status' : status ?? 'open'}${said ? `, filtered on: ${said}` : ''}${search ? `, searching for "${inline(search)}"` : ''}: ${rows.length} worth ${money(rows.reduce((n, o) => n + o.valueCents, 0))}.\n\nStages:\n${list(stages, '')}\n\nBiggest first:\n${list(deals, 'None.', 30)}`,
+    text: `Opportunities in the pipeline "${p.name}" (pipelineId ${p.id}), ${query.get('status') === 'all' ? 'every status' : status ?? 'open'}${within && `, ${within}`}${said ? `, filtered on: ${said}` : ''}${search ? `, searching for "${inline(search)}"` : ''}: ${rows.length} worth ${money(rows.reduce((n, o) => n + o.valueCents, 0))}.\n\nStages:\n${list(stages, '')}\n\nBiggest first:\n${list(deals, 'None.', 30)}`,
   }
 })
 describeOverlay('deal', id => {

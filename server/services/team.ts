@@ -272,7 +272,7 @@ function mailTo(to: string, subject: string, lines: string[]) {
   const box = mainEmailAccount(), provider = emailProvider({ sample: false }, box), html = lines.map(l => `<p>${l.startsWith('http') ? `<a href="${safe(l)}">${safe(l)}</a>` : safe(l)}</p>`).join('')
   return provider.send({
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject, body: lines.join('\n\n'), html, fromAddress: null, toAddress: to, cc: null, bcc: null, provider: provider.name, providerId: null,
-    threadId: '', rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: box === 'main' ? null : box, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+    threadId: '', rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: box === 'main' ? null : box, workflowId: null, stepId: null, memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
   })
 }
 /**

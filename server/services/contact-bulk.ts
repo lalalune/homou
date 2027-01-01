@@ -22,6 +22,7 @@ import { beginMany, endMany, writtenMany } from './many.ts'
 import { acting, alone, can, memberOf, noRight } from './members.ts'
 import { cancelScheduled, fillTags, sendMessage } from './messages.ts'
 import { blockedAs } from './never-email.ts'
+import { projectFor } from './segments.ts'
 import { addTag, resolveTag } from './tags.ts'
 import { backForNow, catchUp } from './trash.ts'
 
@@ -77,8 +78,8 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
     const everybody = withDeleted(() => db.select({ id: contacts.id, firstName: contacts.firstName, email: contacts.email, phone: contacts.phone, additionalEmails: contacts.additionalEmails, additionalPhones: contacts.additionalPhones }).from(contacts).all())
     for (const c of away.size ? everybody.toSorted((a, b) => Number(away.has(a.id)) - Number(away.has(b.id))) : everybody) { firstNames.set(c.id, c.firstName); claim(c.id, [c.email, c.phone, ...c.additionalEmails, ...c.additionalPhones]) }
     // A file names the same few tags and companies over and over.
-    const once = <T>(find: (name: string) => T) => { const known = new Map<string, T>(); return (name: string) => { const key = name.trim().toLowerCase(); if (!known.has(key)) known.set(key, find(name.trim())); return known.get(key)! } }
-    const tagOf = once(resolveTag), companyOf = once(name => findOrCreateCompany(name, null))
+    const once = <T, M extends unknown[]>(find: (name: string, ...more: M) => T) => { const known = new Map<string, T>(); return (name: string, ...more: M) => { const key = name.trim().toLowerCase(); if (!known.has(key)) known.set(key, find(name.trim(), ...more)); return known.get(key)! } }
+    const tagOf = once(resolveTag), companyOf = once((name, row: ContactInput) => findOrCreateCompany(name, null, projectFor(row)))
     // New people are put in together. Someone further down who turns out to be one of them needs them to be there.
     const fresh: { id: string; values: Partial<Contact>; tags: Tag[] }[] = [], waiting = new Set<string>()
     const putIn = () => { insertContacts(fresh.splice(0)); waiting.clear() }
@@ -120,7 +121,7 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
         const id = crypto.randomUUID(), { companyName, ...rest } = values
         const cleaned = clean(rest)
         added.add(id)
-        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName) } : {}), ...cleaned, assignedId: cleaned.assignedId ?? (input.whose ? input.whose() : adder()), email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
+        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName, rest) } : {}), ...cleaned, assignedId: cleaned.assignedId ?? (input.whose ? input.whose() : adder()), email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
         waiting.add(id)
         firstNames.set(id, cleaned.firstName ?? '')
         claim(id, [email, ...additionalEmails, phone, ...additionalPhones])

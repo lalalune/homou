@@ -15,6 +15,7 @@ import { changeCompany, findCompany } from './companies.ts'
 import { findContact, findOrCreateCompany, updateContact } from './contacts.ts'
 import { listFields } from './fields.ts'
 import { asOneMove, findOpportunity, listPipelines, spreadOut, updateOpportunity } from './opportunities.ts'
+import { projectFor } from './segments.ts'
 import { listTags } from './tags.ts'
 
 type Patch = Record<string, any>
@@ -46,7 +47,7 @@ function patchFor(what: ManyWhat, values: Record<string, unknown>): Patch {
   if (patch.valueCents < 0) throw new AppError('The value cannot be less than nothing')
   patch = checked(KINDS[what].input, patch)
   if (patch.companyId && !findCompany(patch.companyId)) throw notFound('Company')
-  if (patch.companyName !== undefined) { patch.companyId = patch.companyName ? findOrCreateCompany(patch.companyName) : null; delete patch.companyName }
+  if (patch.companyName !== undefined) { patch.companyId = patch.companyName ? findOrCreateCompany(patch.companyName, undefined, projectFor(patch)) : null; delete patch.companyName }
   if (!Object.keys(patch).length) throw new AppError('Choose a field first')
   return patch
 }

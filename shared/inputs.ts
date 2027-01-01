@@ -235,7 +235,6 @@ export const approvalStageInput = z.object({
   input: z.record(z.string(), z.unknown()).optional(),
   args: z.record(z.string(), z.unknown()).optional(),
   contactId: maybeId,
-  askedId: maybeId,
 }).refine(v => v.input !== undefined || v.args !== undefined, 'Provide input for the action')
 
 export const lockAcquireInput = z.object({

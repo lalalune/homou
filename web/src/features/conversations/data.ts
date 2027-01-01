@@ -131,7 +131,7 @@ export function useSend(contact: ContactView) {
       const now = Date.now()
       editThread(qc, contactId, page => [...page, {
         id: out.id, conversationId: '', contactId, channel: out.channel, direction: 'out', status: out.channel === 'comment' ? 'sent' : 'sending', subject: out.channel === 'email' ? out.subject || '(no subject)' : null, body: out.channel === 'email' ? plainText(out.draft.html) : out.draft.text, html: out.channel === 'email' ? out.draft.html : null,
-        fromAddress: out.fromNumber ?? null, toAddress: out.to ?? null, cc: out.cc ?? null, bcc: out.bcc ?? null, provider: null, providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: by, mentionIds: out.mentionIds ?? null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: out.draft.files,
+        fromAddress: out.fromNumber ?? null, toAddress: out.to ?? null, cc: out.cc ?? null, bcc: out.bcc ?? null, provider: null, providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: by, mentionIds: out.mentionIds ?? null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: out.draft.files,
       }])
     },
     onSuccess: (row, out) => {

@@ -14,7 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import { NameInput } from '@/features/contacts/name-input'
 import { api, showError, type ApiError } from '@/lib/api'
-import { plural } from '@/lib/format'
+import { plural, usesText } from '@/lib/format'
 import { queryClient, useTags } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
@@ -46,7 +46,7 @@ export function TagSettings() {
     })
   }
   const remove = async (tag: Row) => {
-    const uses = [tag.contactCount && `It comes off ${plural(tag.contactCount, 'person', 'people')}.`, tag.workflowCount && `${plural(tag.workflowCount, 'automation uses', 'automations use')} it and will stop matching.`, tag.listCount && `${plural(tag.listCount, 'smart list uses', 'smart lists use')} it and will show the wrong people.`].filter(Boolean).join(' ')
+    const uses = [tag.contactCount && `It comes off ${plural(tag.contactCount, 'person', 'people')}.`, usesText(tag)].filter(Boolean).join(' ')
     if (!(await confirm({ title: `Delete the tag "${tag.name}"?`, description: `${uses || 'Nobody has it.'} This cannot be undone.`, action: 'Delete', destructive: true }))) return
     api.del(`/tags/${tag.id}`).catch(showError)
   }

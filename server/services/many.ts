@@ -16,7 +16,7 @@ import { checkFirst, sending, triedAt } from '../providers/twilio.ts'
 import { forgetActivity, notify } from './activity.ts'
 import { acting, isAdmin, nameOf } from './members.ts'
 import { FIRST_ID } from '../../shared/team.ts'
-import { cancelScheduled, deliver, goneWith, isMany, MANY, notReached, ON_ITS_WAY } from './messages.ts'
+import { cancelScheduled, deliver, goneWith, isMany, MANY, notReached, ON_ITS_WAY, tokenOf } from './messages.ts'
 
 /**
  * Texts and emails to many people at once. All of them are written down first and then let out one a second, so closing the CRM in
@@ -50,7 +50,7 @@ export async function deliverMany(now = Date.now()) {
   // Unless the clock was changed meanwhile.
   const rests = (c: string) => { const until = restUntil[c as 'sms']; return now < until && until - now <= MINUTE }, resting = Object.keys(restUntil).filter(rests) as ('sms' | 'email')[]
   const stopped = Object.entries(batches()).filter(([, b]) => b.state).map(([id]) => id)
-  const due = db.select({ id: messages.id, runId: messages.runId, source: messages.source, channel: messages.channel, scheduledAt: messages.scheduledAt, to: messages.toAddress, timezone: contacts.timezone }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId))
+  const due = db.select({ id: messages.id, runId: messages.runId, tokenId: messages.tokenId, source: messages.source, channel: messages.channel, scheduledAt: messages.scheduledAt, to: messages.toAddress, timezone: contacts.timezone }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId))
     .where(and(eq(messages.status, 'scheduled'), MANY, lte(messages.scheduledAt, now), stopped.length ? notInArray(messages.runId, stopped) : undefined, resting.length ? notInArray(messages.channel, resting) : undefined, not(heldMessages() ?? sql`0`))).orderBy(asc(messages.scheduledAt), sql`${messages}.rowid`).limit(500).all()
   const old = new Set(due.filter(m => now - m.scheduledAt! > 3 * DAY).map(m => m.runId!)), touched = new Set<string>()
   for (const id of old) {
@@ -67,7 +67,7 @@ export async function deliverMany(now = Date.now()) {
     if (out++ >= A_TICK) break
     const { [m.id]: before, ...tried } = batches()[m.runId!]?.tried ?? {}
     if (before) { checkFirst(m.id, before); setBatch(m.runId!, { ...batches()[m.runId!], tried }) }
-    const sent = await runAs({ actor: m.source, by: batches()[m.runId!]?.by ?? null, runId: m.runId!, depth: 0 }, () => deliver(m.id))
+    const sent = await runAs({ actor: m.source, by: batches()[m.runId!]?.by ?? null, runId: m.runId!, token: tokenOf(m), depth: 0 }, () => deliver(m.id))
     // No internet, or no way through at all: the next one would end the same.
     const batch = batches()[m.runId!] ?? { at: now }
     if (sent.status === 'scheduled') { const at = triedAt(m.id); setBatch(m.runId!, { ...batch, stuck: sent.error ?? undefined, ...(at && { tried: { ...batch.tried, [m.id]: at } }) }); restUntil[m.channel as 'sms'] = now + MINUTE; continue }

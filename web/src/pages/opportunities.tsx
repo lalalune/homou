@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { byFolder, opportunityFields } from '@shared/fields'
+import { fitsProject, shownPipeline } from '@shared/projects'
 import type { ConditionGroup, ListSort, OpportunityView, PipelineView, TaskView } from '@shared/types'
 import { hasWords } from '@shared/words'
 import { FilterMenu } from '@/components/app/filter-builder'
@@ -62,8 +63,8 @@ export default function OpportunitiesPage() {
   useEffect(() => { if (inside.current !== projectId) set({ pipeline: null }); inside.current = projectId }, [projectId, set])
 
   const ready = !loadingPipelines && !loadingPref && !loadingView
-  const fits = (p: PipelineView) => !projectId || !here.projects.some(x => x.id === p.projectId) || p.projectId === projectId, usual = everyPipeline?.filter(fits)
-  const pipeline = ready ? everyPipeline?.find(p => p.id === params.get('pipeline')) ?? usual?.find(p => p.id === savedPipeline) ?? usual?.find(p => projectId && p.projectId === projectId) ?? usual?.[0] : undefined
+  const fits = (p: PipelineView) => fitsProject(p, projectId, here.projects)
+  const pipeline = ready ? shownPipeline(everyPipeline ?? [], { asked: params.get('pipeline'), saved: savedPipeline, projectId, projects: here.projects }) : undefined
   const status = (params.get('status') ?? 'open') as Status | 'all'
   // Kept here as well as in the address, because typing has to be instant.
   const [search, setSearch] = useState(params.get('q') ?? '')
@@ -112,7 +113,7 @@ export default function OpportunitiesPage() {
   const filtered = !!search || !!complete?.conditions.length || status !== 'open'
   const unfilter = () => { setSearch(''); set({ q: null, filters: null, status: null }) }, clear = () => { unfilter(); setSegment(null) }
   const switchTo = (id: string) => {
-    const own = !!usual?.some(p => p.id === id)
+    const own = !!everyPipeline?.some(p => p.id === id && fits(p))
     if (own) savePipeline(id)
     setAdding(null)
     // The stages belong to the old one. Everything else you filter on means the same here.
