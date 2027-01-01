@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTool } from '../server/ai/all-tools.ts'
 import { approve, requestApproval } from '../server/ai/approvals.ts'
@@ -18,6 +18,7 @@ import { getMessage, listMessages } from '../server/services/conversations.ts'
 import { acquireLock, CONTACT_LOCK_ERROR, getActiveLock, releaseLock } from '../server/services/locks.ts'
 import { eyesOf, memberOf } from '../server/services/members.ts'
 import { deliverDue, receiveMessage, retryMessage, sendMessage, updateScheduled, type SendInput } from '../server/services/messages.ts'
+import { block } from '../server/services/never-email.ts'
 import { createToken } from '../server/services/tokens.ts'
 import { takeOne } from '../server/sync/apply.ts'
 import { setLink } from '../server/sync/state.ts'
@@ -119,6 +120,15 @@ describe('writing by hand while a contact is locked', () => {
     unlock(c)
     await sendWaiting('main')
     expect(getMessage(sent.id).status).toBe('sent')
+  })
+  it('one email of a tool that may not go out any more holds up nobody else', async () => {
+    const [no, other] = [person(), person()], its = await withToken('tool', () => send(no)), mine = await send(other)
+    box('main')
+    db.update(messages).set({ status: 'failed', provider: 'gmail', providerId: null, error: WAITING.offline }).where(inArray(messages.id, [its.id, mine.id])).run()
+    block([no.email!])
+    await sendWaiting('main')
+    expect(getMessage(its.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('nothing automatic writes there') })
+    expect(getMessage(mine.id).status).toBe('sent')
   })
 })
 

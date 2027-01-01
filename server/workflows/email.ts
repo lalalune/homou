@@ -6,7 +6,7 @@ import { isLink } from '../../shared/needs.ts'
 import { emailsBefore, emailSteps, onlyEmailsAhead, outputsBefore, startsWithEmail, threadOf, wordingsOf } from '../../shared/workflows.ts'
 import { requestApproval } from '../ai/approvals.ts'
 import { db, emailSends, files, messages, workflowPeople, workflowRuns } from '../db/index.ts'
-import { asSeen, runAs } from '../lib/bus.ts'
+import { asSeen, currentActor, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { goesLater, senderOf } from '../providers/google.ts'
 import { emailProvider } from '../providers/index.ts'
@@ -21,7 +21,7 @@ import { UNTIL_UNLOCKED } from '../services/locks.ts'
 import { listMailboxes, restMailbox } from '../services/mailboxes.ts'
 import { alone, nameOf } from '../services/members.ts'
 import { deliver, retryMessage, sendMessage } from '../services/messages.ts'
-import { blockedAs, BLOCKED } from '../services/never-email.ts'
+import { blockedAs, BLOCKED, isStickyBlocked } from '../services/never-email.ts'
 import { canSendNow, companyFull, plainText, resting } from '../services/protection.ts'
 import { getAccount } from '../lib/settings.ts'
 import { boxFor, dealTo, listSenders, switchedOff, theirBox } from './boxes.ts'
@@ -329,6 +329,8 @@ export function testEmail(workflowId: string, { to, ...ask }: EmailAsk & { to: s
   return { provider, message }
 }
 export async function testStep(workflowId: string, ask: EmailAsk & { to: string }): Promise<{ ok: true; simulated: boolean }> {
+  const to = ask.to.trim(), no = isStickyBlocked(to) ?? (currentActor().token ? blockedAs(to) : null)
+  if (no) throw new AppError(`${to}: ${BLOCKED[no].toLowerCase()}, so nothing may be sent there`, { status: 409, code: 'never_email' })
   const { provider, message } = testEmail(workflowId, ask)
   try { return { ok: true, simulated: !!(await provider.send(message)).simulated } } catch (err) { throw new AppError((err as Error).message.replace(/ This email goes out by itself.*$/, ''), { status: 502, code: 'not_sent' }) }
 }

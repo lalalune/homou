@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { app } from '../server/app.ts'
 import { sqlite } from '../server/db/index.ts'
 import { backupNow, putBack } from '../server/lib/backup.ts'
-import { changed, isOpenFor, NO_START, onEvent, eventsSettled, tabsOpen } from '../server/lib/bus.ts'
+import { changed, isOpenFor, NO_START, onEvent, eventsSettled, runAs, tabsOpen } from '../server/lib/bus.ts'
 import { BACKUP_DIR, DATA_DIR, ROOT } from '../server/lib/paths.ts'
 import { ruleOf } from '../server/lib/rights.ts'
 import { NO_TOKEN } from '../server/mcp/server.ts'
@@ -17,6 +17,7 @@ import { hear, throwOut } from '../server/services/logins.ts'
 import { alone } from '../server/services/members.ts'
 import { deliverDue } from '../server/services/messages.ts'
 import { createToken, revokeToken, verifyToken, type OutboundMode } from '../server/services/tokens.ts'
+import { checkWorkflow } from '../server/workflows/check.ts'
 import { createWorkflow } from '../server/workflows/store.ts'
 import { FIRST_ID } from '../shared/team.ts'
 import { ADA, ALL, ask, changeKim, KIM, makeTeam, NOW, put, SETS, SHARED, signIn } from './team-world.ts'
@@ -157,6 +158,8 @@ describe('with a team', () => {
     expect(planned.status).toBe(200)
     expect(await read(await call(free, 'PATCH', `/messages/${id}/scheduled`, { body: '20% off this week' }))).toMatchObject({ status: 409, code: 'no_consent' })
     expect(getMessage(id)).toMatchObject({ body: 'See you on Monday', offer: false })
+    const sale = createWorkflow({ name: 'Sale', graph: { triggers: [], steps: [{ id: 'text', type: 'send_sms', config: { body: '20% off this week' } }] } }), published = (by: object) => JSON.stringify(runAs({ actor: 'me', depth: 0, ...by }, () => checkWorkflow(sale.id)).problems)
+    expect([published({ token: { id: 'tool', asks: false } }), published({})].map(said => said.includes('reads like an offer'))).toEqual([true, false])
   })
   it('keeps to the never-email list when what it planned is due, and when it changes something planned', async () => {
     const kit = createContact({ name: 'Kit Example', email: 'kit@example.com' }), mail = { contactId: kit.id, channel: 'email', subject: 'Hello', body: 'Hello', scheduledAt: Date.now() + 3_600_000 }
@@ -166,9 +169,13 @@ describe('with a team', () => {
     sqlite.prepare('update messages set scheduled_at = ? where id in (?, ?)').run(Date.now() - 1000, id, own)
     await deliverDue()
     expect([id, own].map(m => { const { status, error } = getMessage(m); return [status, error] })).toEqual([['failed', expect.stringContaining('nothing automatic writes there')], ['sent', null]])
-    expect(await read(await call(free, 'POST', `/messages/${id}/retry`, {}))).toMatchObject({ status: 409, code: 'never_email' })
+    expect(await (await call(free, 'POST', `/messages/${id}/retry`, {})).json()).toMatchObject({ status: 'failed' })
     expect((await ask(FIRST_ID, 'POST', `/messages/${id}/retry`, {})).status).toBe(200)
     expect(getMessage(id)).toMatchObject({ status: 'sent', tokenId: null })
+    sqlite.prepare("update messages set status = 'failed' where id = ?").run(own)
+    expect(await read(await call(free, 'POST', `/messages/${own}/retry`, {}))).toMatchObject({ status: 409, code: 'never_email' })
+    expect(getMessage(own)).toMatchObject({ status: 'failed', tokenId: null })
+    expect(await read(await call(free, 'POST', `/workflows/${SHARED.workflow}/test-email`, { stepId: 'email', wordingId: 'a', to: 'kit@example.com' }))).toMatchObject({ status: 409, code: 'never_email' })
   })
   it('does what was asked for with the eyes of whoever asked', async () => {
     expect(await read(await ask(KIM, 'POST', '/ai/approvals', { tool: 'find_contacts', input: { limit: 50 } }))).toMatchObject({ status: 400 })

@@ -160,7 +160,11 @@ export function assertToolMaySend(input: Pick<SendInput, 'contactId' | 'to' | 'c
   const to = addressOf(getContact(input.contactId), channel, input.to)
   if (to) assertWanted(input.contactId, channel, to, input, 'agent')
 }
-const assertToolMayChange = (was: Message, m: Pick<Message, 'cc' | 'bcc' | 'offer'>) => { if (was.channel === 'sms' || was.channel === 'email') assertWanted(was.contactId, was.channel, was.toAddress ?? '', m, was.source) }
+function inNameOfTool(tokenId: string, was: Message, { body, cc, bcc }: Partial<Pick<Message, 'body' | 'cc' | 'bcc'>> = {}) {
+  const offer = was.offer || (was.channel === 'sms' && sells(body ?? was.body))
+  if (was.channel === 'sms' || was.channel === 'email') assertWanted(was.contactId, was.channel, was.toAddress ?? '', { cc: cc ?? was.cc, bcc: bcc ?? was.bcc, offer }, was.source)
+  return { tokenId, offer }
+}
 
 const escapeHtml = (v: unknown): unknown => typeof v === 'string' ? v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br>')
   : Array.isArray(v) ? v.map(escapeHtml) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, escapeHtml(x)])) : v
@@ -370,8 +374,8 @@ export async function retryMessage(id: string) {
   const was = db.select().from(messages).where(eq(messages.id, id)).get(), sendsAnew = !!was?.providerId || hasBounced(was?.error) || (was?.error === UNSURE && currentActor().actor === 'me')
   const { actor, token } = currentActor()
   if (was?.status === 'failed') assertMayGoByClick(was)
-  if (was?.status === 'failed' && token) assertToolMayChange(was, was)
-  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(actor === 'me' && { tokenId: token?.id ?? null }), ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
+  const whose = actor === 'me' && (!token ? { tokenId: null } : was?.status === 'failed' && was.tokenId !== token.id && inNameOfTool(token.id, was))
+  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...whose, ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
   // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
   if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)
@@ -400,9 +404,8 @@ export async function updateScheduled(id: string, patch: Partial<Pick<SendInput,
   if (Object.values(rest).some(v => v !== undefined) || fileIds) assertTheirs(id)
   const goesNow = scheduledAt !== undefined && scheduledAt <= Date.now() && db.select().from(messages).where(eq(messages.id, id)).get()
   if (goesNow) assertMayGoByClick(goesNow)
-  const { token } = currentActor(), was = token && db.select().from(messages).where(eq(messages.id, id)).get(), offer = !!was && (was.offer || (was.channel === 'sms' && sells(rest.body ?? '')))
-  if (was) assertToolMayChange(was, { cc: rest.cc ?? was.cc, bcc: rest.bcc ?? was.bcc, offer })
-  const row = db.update(messages).set({ ...rest, ...(token ? { tokenId: token.id, offer } : goesNow && { tokenId: null }), scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
+  const { token } = currentActor(), was = token && db.select().from(messages).where(eq(messages.id, id)).get()
+  const row = db.update(messages).set({ ...rest, ...(was ? inNameOfTool(token!.id, was, rest) : goesNow && { tokenId: null }), scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
   if (!row) throw new AppError('That message is no longer scheduled')
   if (fileIds) {
     db.update(files).set({ messageId: null }).where(and(eq(files.messageId, id), notInArray(files.id, fileIds))).run()

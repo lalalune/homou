@@ -10,6 +10,7 @@ import { durationMs, eachStep, emailsBefore, emailSteps, findProblems, peopleIn,
 import { target, whyNot } from '../ai/companies.ts'
 import { agents, db } from '../db/index.ts'
 import { companies } from '../db/schema.ts'
+import { currentActor } from '../lib/bus.ts'
 import { getSetting } from '../lib/settings.ts'
 import { bookingLinks } from '../services/booking.ts'
 import { listCalendars } from '../services/calendars.ts'
@@ -279,7 +280,7 @@ export function checkWorkflow(id: string, practice = false): Check {
   const alone = !draft.triggers.some(t => t.type !== 'manual')
   for (const [reason, n] of [...why].sort((a, b) => b[1] - a[1])) (alone && n === crowd.length ? bad : note)({ tab: 'people', message: `${say(n)} ${n === 1 ? 'is' : 'are'} left out: ${reason[0].toLowerCase()}${reason.slice(1)}` })
   const going = crowd.filter(p => !refused.has(p.id)), theirs = going.flatMap(p => who.get(p.contactId) ?? [])
-  hiddenOffers(w, note)
+  hiddenOffers(w, currentActor().token ? bad : note)
   saysNo(w, theirs, practice || pretend, note)
   teamGaps(w, theirs, practice, bad, note)
   if (!ways.email) return { ...none, people: going.length }
