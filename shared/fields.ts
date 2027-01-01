@@ -51,14 +51,14 @@ export const opportunityFields = (s: FieldSources): FieldDef[] => [
   f('opportunity.closed_at', 'Closed on', 'date', { filterOnly: true }), f('opportunity.lost_reason', 'Lost reason', 'text', { filterOnly: true }),
   ...assigned(s, 'opportunity', 'Opportunity assigned to'), ...custom('opportunity', 'opportunity', s),
 ]
-export const groupFields = (on: 'contact' | 'company' | 'opportunity', s: FieldSources): FieldDef[] => [
+export const fieldsForGroups = (on: 'contact' | 'company' | 'opportunity', s: FieldSources): FieldDef[] => [
   ...(s.projects?.length ? [f(`${on}.project_id`, 'Project', 'select', { options: s.projects.map(p => ({ value: p.id, label: p.archived ? `${p.name} (archived)` : p.name })), filterOnly: true })] : []),
   ...(s.segments?.length ? [f(`${on}.segment_id`, 'Segment', 'select', { options: s.segments.map(g => ({ value: g.id, label: g.projectName ? `${g.projectName}: ${g.name}` : g.name })), filterOnly: true })] : []),
 ]
 const OF_ONE = ['contact.name', 'contact.first_name', 'contact.last_name', 'contact.email', 'contact.phone', 'contact.created_at', 'contact.last_activity_at', 'company.name', 'company.email', 'company.phone', 'company.created_at', 'opportunity.name', 'opportunity.created_at']
 const LISTS = { contacts: contactFields, companies: companyFields, opportunities: opportunityFields }, ONE = { contacts: 'contact', companies: 'company', opportunities: 'opportunity' } as const
 export type ManyWhat = keyof typeof LISTS
-export const fieldsForMany = (what: ManyWhat, s: FieldSources) => [...LISTS[what](s).filter(f => f.path === 'opportunity.stage_id' || (!f.filterOnly && !f.mergeOnly && !OF_ONE.includes(f.path))), ...groupFields(ONE[what], s)]
+export const fieldsForMany = (what: ManyWhat, s: FieldSources) => [...LISTS[what](s).filter(f => f.path === 'opportunity.stage_id' || (!f.filterOnly && !f.mergeOnly && !OF_ONE.includes(f.path))), ...fieldsForGroups(ONE[what], s)]
 export const NEVER_EMPTY = ['contact.type', 'opportunity.stage_id', 'opportunity.status']
 export const appointmentFields = (s: FieldSources): FieldDef[] => [
   f('appointment.title', 'Appointment title'),

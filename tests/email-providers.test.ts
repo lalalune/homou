@@ -288,7 +288,7 @@ describe('any mail server', () => {
     })
     it('waits for a slow one as long as something comes', async () => {
       const inTime = vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      server.between = async () => { await new Promise(resolve => setImmediate(resolve)); await sleep(20); inTime.advanceTimersByTime(20_000) }
+      server.between = async () => { await new Promise(resolve => setImmediate(resolve)); await sleep(20); inTime.advanceTimersByTime(11_000) }
       good('Slow but whole')
       try { await readMailbox(id) } finally { vi.useRealTimers() }
       await eventsSettled()

@@ -2,7 +2,7 @@ import { Copy, Ellipsis, Download, Phone, Plus, Send, Target, Upload, UserRoundS
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { NO_VALUE_OPERATORS } from '@shared/conditions'
-import { contactFields, groupFields } from '@shared/fields'
+import { contactFields, fieldsForGroups } from '@shared/fields'
 import type { ConditionGroup, ContactView, ListSort, SmartListView } from '@shared/types'
 import { EMPTY_FILTERS, FilterMenu } from '@/components/app/filter-builder'
 import { EmptyState, Page } from '@/components/app/page'
@@ -146,7 +146,7 @@ export default function ContactsPage() {
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
           <SearchBox value={search} onChange={q => change({ q })} />
           <GroupFilter here={here} />
-          <FilterMenu value={filters} count={active.conditions.length} onChange={setFilters} fields={[...contactFields(sources), ...groupFields('contact', sources)]} hint="Show only people who match something, like a tag, a city or when you last heard from them." />
+          <FilterMenu value={filters} count={active.conditions.length} onChange={setFilters} fields={[...contactFields(sources), ...fieldsForGroups('contact', sources)]} hint="Show only people who match something, like a tag, a city or when you last heard from them." />
           {!list && (active.conditions.length > 0 || segmentId) && (
             <>
               <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => { change({ filters: null }); setSegment(null) }}><X />Clear</Button>
