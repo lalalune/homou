@@ -52,6 +52,7 @@ describe('alone', () => {
     const { token } = make(FIRST_ID, 'follow_user')
     expect(await read(await call(token, 'PATCH', '/account', { ownerEmail: 'new@example.com' }))).toMatchObject(HAND)
     expect((await call(token, 'PATCH', '/account', { website: 'https://example.com' })).status).toBe(200)
+    sqlite.exec("delete from settings where key = 'account'")
   })
   it('opens MCP to nobody without a token, and says where to make one', async () => {
     for (const res of [await call(null, 'GET', '/mcp'), await call(null, 'POST', '/mcp', {}), await call(null, 'POST', '/mcp', {}, { 'x-crm': '1' }), await call(null, 'POST', '/mcp', {}, { authorization: 'Bearer <your token>' })]) expect(await read(res)).toEqual({ status: 401, code: 'signed_out', error: NO_TOKEN })
@@ -66,6 +67,7 @@ describe('with a team', () => {
   beforeAll(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     makeTeam()
+    sqlite.exec("delete from settings where key like 'google_tokens%'")
     asking = make(FIRST_ID).token
     free = make(FIRST_ID, 'follow_user').token
     draft = createWorkflow({ name: 'Draft' }).id
@@ -147,6 +149,15 @@ describe('with a team', () => {
       expect(await (await ask(FIRST_ID, 'POST', yes, {})).json()).toMatchObject({ status: 'approved' })
     }
   })
+  it('sends offers only to people who agreed to offers, also when it changes the words later', async () => {
+    const jo = createContact({ name: 'Jo Example', phone: '+14155550186' }), write = (body: string, scheduledAt?: number) => call(free, 'POST', '/messages', { contactId: jo.id, channel: 'sms', body, scheduledAt })
+    noteConsent(jo.id, { how: 'you', phone: '+14155550186', info: true, marketing: false })
+    expect(await read(await write('20% off this week'))).toMatchObject({ status: 409, code: 'no_consent' })
+    const planned = await write('See you on Monday', Date.now() + 3_600_000), { id } = await planned.json() as { id: string }
+    expect(planned.status).toBe(200)
+    expect(await read(await call(free, 'PATCH', `/messages/${id}/scheduled`, { body: '20% off this week' }))).toMatchObject({ status: 409, code: 'no_consent' })
+    expect(getMessage(id)).toMatchObject({ body: 'See you on Monday', offer: false })
+  })
   it('keeps to the never-email list when what it planned is due, and when it changes something planned', async () => {
     const kit = createContact({ name: 'Kit Example', email: 'kit@example.com' }), mail = { contactId: kit.id, channel: 'email', subject: 'Hello', body: 'Hello', scheduledAt: Date.now() + 3_600_000 }
     const [its, mine] = [await call(free, 'POST', '/messages', mail), await ask(FIRST_ID, 'POST', '/messages', mail)], [{ id }, { id: own }] = [await its.json() as { id: string }, await mine.json() as { id: string }]
@@ -155,6 +166,9 @@ describe('with a team', () => {
     sqlite.prepare('update messages set scheduled_at = ? where id in (?, ?)').run(Date.now() - 1000, id, own)
     await deliverDue()
     expect([id, own].map(m => { const { status, error } = getMessage(m); return [status, error] })).toEqual([['failed', expect.stringContaining('nothing automatic writes there')], ['sent', null]])
+    expect(await read(await call(free, 'POST', `/messages/${id}/retry`, {}))).toMatchObject({ status: 409, code: 'never_email' })
+    expect((await ask(FIRST_ID, 'POST', `/messages/${id}/retry`, {})).status).toBe(200)
+    expect(getMessage(id)).toMatchObject({ status: 'sent', tokenId: null })
   })
   it('does what was asked for with the eyes of whoever asked', async () => {
     expect(await read(await ask(KIM, 'POST', '/ai/approvals', { tool: 'find_contacts', input: { limit: 50 } }))).toMatchObject({ status: 400 })

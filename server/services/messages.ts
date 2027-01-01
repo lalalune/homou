@@ -2,7 +2,7 @@ import { and, desc, eq, gt, inArray, lte, ne, not, notInArray, or, sql, type SQL
 import type { EmailSend } from '../../shared/campaigns.ts'
 import { FIRST_ID, type SendAs, type Speaker } from '../../shared/team.ts'
 import type { Call, ContactView, FileRow, Message, MessageView } from '../../shared/types.ts'
-import { isConfirmation } from '../../shared/widget.ts'
+import { isConfirmation, sells } from '../../shared/widget.ts'
 import { activities, approvals, calls, contacts, conversations, db, files, forgotten, hiddenFrom, mailboxes, messages, numbers, withDeleted, workflowRuns } from '../db/index.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
@@ -160,6 +160,7 @@ export function assertToolMaySend(input: Pick<SendInput, 'contactId' | 'to' | 'c
   const to = addressOf(getContact(input.contactId), channel, input.to)
   if (to) assertWanted(input.contactId, channel, to, input, 'agent')
 }
+const assertToolMayChange = (was: Message, m: Pick<Message, 'cc' | 'bcc' | 'offer'>) => { if (was.channel === 'sms' || was.channel === 'email') assertWanted(was.contactId, was.channel, was.toAddress ?? '', m, was.source) }
 
 const escapeHtml = (v: unknown): unknown => typeof v === 'string' ? v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br>')
   : Array.isArray(v) ? v.map(escapeHtml) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, escapeHtml(x)])) : v
@@ -247,7 +248,8 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (!to) throw new AppError(input.to && channel === 'sms' ? `"${input.to}" is not a valid phone number` : `${contact.name} has no ${channel === 'sms' ? 'phone number' : 'email address'}`)
   if (channel === 'email') for (const a of addresses([to, input.cc, input.bcc].join(','))) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) throw new AppError(`"${a}" is not an email address`)
   assertReachable(contact, channel, to, input)
-  assertWanted(contact.id, channel, to, input, actor.actor, input.id)
+  const offer = input.offer || (channel === 'sms' && actor.actor === 'me' && !!actor.token && sells(body))
+  assertWanted(contact.id, channel, to, { ...input, offer }, actor.actor, input.id)
   if (!input.throughLock) assertNotLocked(contact.id, { byHand: actor.actor === 'me' })
   const whose = input.practice ? { sample: true } : contact
   // Nobody real gets these, so nothing has to be there or to work. What was chosen is written down all the same.
@@ -269,7 +271,7 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (me && input.seenId !== undefined && !input.again) assertNobodyElse(conversation.id, me.id, input.seenId)
   const row = db.insert(messages).values({
     ...common, memberId, status: input.scheduledAt ? 'scheduled' : 'queued', scheduledAt: input.scheduledAt, toAddress: to, fromAddress: number, provider: provider.name,
-    ...(channel === 'sms' ? { offer: input.offer } : { subject: input.subject?.trim() || '(no subject)', html: input.html, cc: input.cc?.trim() || undefined, bcc: input.bcc?.trim() || undefined, threadId: input.threadId, mailboxId }),
+    ...(channel === 'sms' ? { offer } : { subject: input.subject?.trim() || '(no subject)', html: input.html, cc: input.cc?.trim() || undefined, bcc: input.bcc?.trim() || undefined, threadId: input.threadId, mailboxId }),
   }).returning().get()
   if (channel === 'email') rememberOrigin(row, input.origin)
   for (const id of input.fileIds ?? []) attachFile(id, { messageId: row.id, contactId: contact.id })
@@ -358,16 +360,18 @@ export function failMessage(id: string, error: string, alert = true) {
 }
 /** Whoever wrote it hears that it went wrong. What nobody wrote is for whoever looks after the team. */
 export const toWriter = (m: Pick<Message, 'source' | 'memberId'>) => { const id = m.memberId ?? (m.source === 'me' ? FIRST_ID : null); return id ? { to: [id] } : {} }
-/** For a message that goes out by itself, long after it was written: still their doing. */
 export const tokenOf = (m: Pick<Message, 'tokenId'>) => (m.tokenId ? { id: m.tokenId, asks: false } : undefined)
+/** For a message that goes out by itself, long after it was written: still their doing. */
 export const asWriter = (m: Pick<Message, 'source' | 'memberId' | 'runId' | 'tokenId'>) => ({ actor: m.source, token: tokenOf(m), runId: m.runId ?? undefined, depth: 0, by: m.source === 'me' || m.source === 'agent' ? m.memberId : null })
 export const BOUNCED = 'This email bounced.', hasBounced = (error?: string | null) => /^This email (bounced|came back)\./.test(error ?? '')
 const assertMayGoByClick = (m: Message) => assertNotLocked(m.contactId, { byHand: m.source === 'me' })
 export const stoppedByLock = (m: Message) => runAs(asWriter(m), () => !!lockAgainst(m.contactId, m.source === 'me'))
 export async function retryMessage(id: string) {
   const was = db.select().from(messages).where(eq(messages.id, id)).get(), sendsAnew = !!was?.providerId || hasBounced(was?.error) || (was?.error === UNSURE && currentActor().actor === 'me')
+  const { actor, token } = currentActor()
   if (was?.status === 'failed') assertMayGoByClick(was)
-  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
+  if (was?.status === 'failed' && token) assertToolMayChange(was, was)
+  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(actor === 'me' && { tokenId: token?.id ?? null }), ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
   // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
   if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)
@@ -396,9 +400,9 @@ export async function updateScheduled(id: string, patch: Partial<Pick<SendInput,
   if (Object.values(rest).some(v => v !== undefined) || fileIds) assertTheirs(id)
   const goesNow = scheduledAt !== undefined && scheduledAt <= Date.now() && db.select().from(messages).where(eq(messages.id, id)).get()
   if (goesNow) assertMayGoByClick(goesNow)
-  const { token } = currentActor(), was = token && db.select().from(messages).where(eq(messages.id, id)).get()
-  if (was && (was.channel === 'sms' || was.channel === 'email')) assertWanted(was.contactId, was.channel, was.toAddress ?? '', { ...was, cc: rest.cc ?? was.cc, bcc: rest.bcc ?? was.bcc }, was.source)
-  const row = db.update(messages).set({ ...rest, ...(token && { tokenId: token.id }), scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
+  const { token } = currentActor(), was = token && db.select().from(messages).where(eq(messages.id, id)).get(), offer = !!was && (was.offer || (was.channel === 'sms' && sells(rest.body ?? '')))
+  if (was) assertToolMayChange(was, { cc: rest.cc ?? was.cc, bcc: rest.bcc ?? was.bcc, offer })
+  const row = db.update(messages).set({ ...rest, ...(token ? { tokenId: token.id, offer } : goesNow && { tokenId: null }), scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
   if (!row) throw new AppError('That message is no longer scheduled')
   if (fileIds) {
     db.update(files).set({ messageId: null }).where(and(eq(files.messageId, id), notInArray(files.id, fileIds))).run()

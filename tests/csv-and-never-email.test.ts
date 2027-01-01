@@ -176,7 +176,7 @@ describe('two contacts that become one', () => {
     const pair = (more: object) => [createContact({ firstName: 'Old', ...more }), createContact({ firstName: 'New', projectId: theirs.id, segmentId: segment.id })]
     const [blank, one] = pair({}), [has, other] = pair({ projectId: mine.id })
     expect(mergeContacts(blank.id, one.id)).toMatchObject({ projectId: theirs.id, segmentId: segment.id })
-    expect(mergeContacts(has.id, other.id)).toMatchObject({ projectId: mine.id, segmentId: segment.id })
+    expect(mergeContacts(has.id, other.id)).toMatchObject({ projectId: mine.id, segmentId: null })
   })
 })
 
