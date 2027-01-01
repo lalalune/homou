@@ -26,7 +26,7 @@ const make = (who: string, outboundMode: OutboundMode = 'always_ask', scopes?: s
 const call = (token: string | null, method: string, address: string, body?: unknown, headers: Record<string, string> = {}) => app.request(`http://localhost:4747/api${address}`, {
   method, headers: { host: 'localhost:4747', ...(token && { authorization: `Bearer ${token}` }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
 }, { door: 'home' })
-const read = async (res: Response) => ({ status: res.status, ...(await res.json().catch(() => ({})) as { code?: string; error?: string }) })
+const read = async (res: Response) => ({ ...(await res.json().catch(() => ({})) as { code?: string; error?: string }), status: res.status })
 const routes = [...new Set(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/') && !r.path.startsWith('/api/inside/')).map(r => `${r.method} ${r.path.slice(4)}`))]
 const HAND = { status: 403, code: 'no_right', error: 'No API token can do this. Do it yourself in Homou.' }, ASKS = { status: 403, code: 'approval_required', error: expect.stringContaining('/api/ai/approvals') }
 

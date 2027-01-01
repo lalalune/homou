@@ -12,7 +12,7 @@ it('says who locked a contact and until when, and lets go by itself once that is
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} } })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const lock = { targetKey: 'contact:c1', ownerId: 'kim', ownerName: 'Kim Lee', canUnlock: false, fencingToken: 1, expiresAt: Date.now() + 600_000, createdAt: 0, updatedAt: 0 }
-  vi.stubGlobal('fetch', async () => new Response(JSON.stringify([lock]), { status: 200 }))
+  vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify(url.includes('/locks') ? [lock] : { rights: { write: true } }), { status: 200 }))
   const box = document.body.appendChild(document.createElement('div')), root = createRoot(box), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const button = () => { const b = box.querySelector('button')!; return [b.getAttribute('aria-checked'), b.disabled] }
   await act(async () => { root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(ContactLockRow, { contactId: 'c1' }))) })
