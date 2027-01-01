@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { dataUrl, effortOf, outcome, readArgs, type Format, type Part } from './talk.ts'
+import { dataUrl, effortOf, outcome, readArgs, roomFor, type Format, type Part } from './talk.ts'
 import { CutOff, type Json } from './wire.ts'
 
 /** The Responses API of OpenAI, which xAI speaks too. Nothing is stored over there, so every question brings along all that was said. */
@@ -8,7 +8,7 @@ const content = (p: Part): Json => ('text' in p ? { type: 'input_text', text: p.
   : { type: 'input_file', filename: p.pdf.name, file_data: dataUrl(p.pdf) })
 
 /** On a ChatGPT plan the tools come in a group, and how long an answer may get is not for us to say. */
-export const forPlan = ({ max_output_tokens: _, tools, input, ...body }: Json): Json => ({
+export const forPlan = ({ max_output_tokens: _, service_tier: _tier, tools, input, ...body }: Json): Json => ({
   ...body, input: (input as Json[]).map(i => (i.type === 'function_call_output' ? { ...i, namespace: 'crm' } : i)),
   ...(tools && { tools: [{ type: 'namespace', name: 'crm', description: 'Look things up and change things in the CRM.', tools }] }),
 })
@@ -22,8 +22,9 @@ export const responses: Format = s => {
       const items: Json[] = []
       let end: Json | undefined
       for await (const e of s.send('/responses', {
-        model: s.model.id, instructions: s.system, input, store: false, stream: true, include: ['reasoning.encrypted_content'], prompt_cache_key: key, max_output_tokens: 32_000,
+        model: s.model.id, instructions: s.system, input, store: false, stream: true, include: ['reasoning.encrypted_content'], prompt_cache_key: key, max_output_tokens: roomFor(s.effort, 32_000),
         ...(effort && { reasoning: { effort } }),
+        ...(s.rush && { service_tier: 'priority' }),
         ...(s.tools.length && { tools: s.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false })) }),
         ...(s.shape && { text: { format: { type: 'json_schema', name: 'answer', schema: s.shape.schema, strict: s.shape.strict } } }),
       })) {
@@ -38,7 +39,7 @@ export const responses: Format = s => {
       return {
         text: pieces.filter((c: Json) => c.type === 'output_text').map((c: Json) => c.text).join(''),
         calls: output.filter((i: Json) => i.type === 'function_call').map((i: Json) => ({ id: i.call_id, name: i.name, args: readArgs(i.arguments) })),
-        used: { input: (u.input_tokens ?? 0) - cacheRead - cacheWrite, output: u.output_tokens ?? 0, cacheRead, cacheWrite, ...(u.cost_in_usd_ticks != null && { usd: u.cost_in_usd_ticks / 1e10 }) },
+        used: { input: (u.input_tokens ?? 0) - cacheRead - cacheWrite, output: u.output_tokens ?? 0, cacheRead, cacheWrite, rushed: s.rush && end.service_tier !== 'default', ...(u.cost_in_usd_ticks != null && { usd: u.cost_in_usd_ticks / 1e10 }) },
         end: end.incomplete_details?.reason === 'content_filter' || pieces.some((c: Json) => c.type === 'refusal') ? 'refused' : end.status === 'incomplete' ? 'length' : 'done',
       }
     },

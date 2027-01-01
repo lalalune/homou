@@ -11,13 +11,15 @@ import { replaceFile } from './replace.ts'
 
 const KEEP = 14
 /** How people get in. An old copy must never let somebody back in who left. */
-const SIGN_INS = ['member_logins', 'sessions', 'links', 'sign_in_steps', 'sign_in_tries']
+const SIGN_INS = ['member_logins', 'sessions', 'api_tokens', 'links', 'sign_in_steps', 'sign_in_tries']
+const columnsIn = (copy: Database.Database, t: string) => (copy.pragma(`table_info(${t})`) as { name: string }[]).map(c => c.name)
 /** Deleted rows stay in a file until something else is written there, so it is written anew. Somebody alone has none of it, and then nothing is done. */
 function withoutSignIns(file: string) {
   const copy = new Database(file)
   try {
-    if (!copy.prepare('select 1 from members union all select 1 from member_logins limit 1').get()) return
-    for (const t of SIGN_INS) copy.exec(`delete from ${t}`)
+    const there = SIGN_INS.filter(t => columnsIn(copy, t).length)
+    if (!['members', ...there].some(t => copy.prepare(`select 1 from ${t} limit 1`).get())) return
+    for (const t of there) copy.exec(`delete from ${t}`)
     copy.exec('vacuum')
   } finally { copy.close() }
 }
@@ -26,15 +28,14 @@ function withoutSignIns(file: string) {
  * today. Nobody needs a new link for it. A copy from before there were teams has no place for any of this.
  */
 function keepPeople(copy: Database.Database) {
-  const has = (t: string) => (copy.pragma(`table_info(${t})`) as { name: string }[]).map(c => c.name)
-  if (!has('members').length) return
+  if (!columnsIn(copy, 'members').length) return
   copy.transaction(() => {
     const here = sqlite.prepare('select id from members').pluck().all()
     // Somebody who is not in the team at all today was only ever invited.
     copy.prepare(`update members set status = 'left' where id not in (select value from json_each(?))`).run(JSON.stringify(here))
     for (const t of ['members', 'audit', ...SIGN_INS]) {
-      const known = has(t)
-      for (const row of sqlite.prepare(`select * from ${t}`).all() as Record<string, unknown>[]) {
+      const known = columnsIn(copy, t)
+      if (known.length) for (const row of sqlite.prepare(`select * from ${t}`).all() as Record<string, unknown>[]) {
         const names = Object.keys(row).filter(c => known.includes(c))
         copy.prepare(`insert or replace into ${t} (${names.map(n => `"${n}"`).join()}) values (${names.map(n => `@${n}`).join()})`).run(row)
       }

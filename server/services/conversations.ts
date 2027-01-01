@@ -5,6 +5,7 @@ import { agents, aiRuns, calls, contacts, conversationMarks, conversations, db, 
 import { changed, currentActor } from '../lib/bus.ts'
 import { notFound } from '../lib/errors.ts'
 import { markSeen, notify } from './activity.ts'
+import { REAL_EMAIL } from '../providers/email-compose.ts'
 import { inAccount, isConnected, MAIN, patchState, state } from '../providers/google-auth.ts'
 import { writings } from '../providers/twilio-transcripts.ts'
 import { contactsById, findByAddress, getContact } from './contacts.ts'
@@ -98,7 +99,7 @@ const lastCall = (how: string) => CALLS.has(how) ? sql`(select ${CALLS.get(how)}
 const withTag = (tag?: string) => (tag ? sql`${conversations.contactId} in (select contact_id from contact_tags where tag_id = ${tag})` : undefined)
 /** People the owner just said are not contacts are only here until Undo is over. */
 const staying = () => { const ids = leavingIds(); return ids.length ? notInArray(conversations.contactId, ids) : undefined }
-const through = (mailbox: string) => exists(db.select({ one: sql`1` }).from(messages).where(and(eq(messages.conversationId, conversations.id), eq(messages.provider, 'gmail'), eq(sql`coalesce(${messages.mailboxId}, ${MAIN})`, mailbox))))
+const through = (mailbox: string) => exists(db.select({ one: sql`1` }).from(messages).where(and(eq(messages.conversationId, conversations.id), REAL_EMAIL, eq(sql`coalesce(${messages.mailboxId}, ${MAIN})`, mailbox))))
 const withNumber = (number: string) => sql`${conversations.id} in (select conversation_id from ${messages} where channel = 'sms' and provider = 'twilio' and ${number} in (from_address, to_address) union select m.conversation_id from ${calls} c join ${messages} m on m.id = c.message_id where ${number} in (c.from_number, c.to_number))`
 /** What was said in it, or who it is with: name, company, address or number, also as people write it. */
 function mentions(typed: string) {
@@ -128,7 +129,7 @@ export function getConversation(id: string): ConversationView {
 /** How many conversations each inbox view holds. `mail`: some of it is email that came in from a connected mailbox, and not only made-up ones. */
 export function countConversations(who?: string): Record<ConversationViewName, number> & { mail: boolean } {
   const columns = Object.fromEntries(VIEWS.map(v => [v, sql<number>`coalesce(sum(${inView(v)}), 0)`])) as Record<ConversationViewName, ReturnType<typeof sql<number>>>
-  const mail = !!db.select({ id: messages.id }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(eq(messages.provider, 'gmail'), eq(messages.direction, 'in'), whoseContacts(who))).limit(1).get()
+  const mail = !!db.select({ id: messages.id }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(REAL_EMAIL, eq(messages.direction, 'in'), whoseContacts(who))).limit(1).get()
   return { ...db.select(columns).from(conversations).where(and(whoseContacts(who), staying())).get()!, mail }
 }
 export const unreadCount = (who?: string) => db.select({ n: sql<number>`count(*)` }).from(conversations).where(and(inView('unread'), whoseContacts(who), staying())).get()!.n
@@ -201,12 +202,12 @@ export function withDetails(rows: (typeof messages.$inferSelect)[], contactId?: 
 }
 /** Emails that others here wrote or got in the same threads as this person. Each is kept with one of them, and seen with all. */
 function sameThreads(contactId: string) {
-  const mail = db.select({ box: messages.mailboxId, thread: messages.threadId, from: messages.fromAddress, to: messages.toAddress, cc: messages.cc }).from(messages).where(and(eq(messages.contactId, contactId), eq(messages.provider, 'gmail'), isNotNull(messages.threadId))).all()
+  const mail = db.select({ box: messages.mailboxId, thread: messages.threadId, from: messages.fromAddress, to: messages.toAddress, cc: messages.cc }).from(messages).where(and(eq(messages.contactId, contactId), REAL_EMAIL, isNotNull(messages.threadId))).all()
   const addresses = new Set(mail.flatMap(m => [m.from, m.to, ...(m.cc?.split(', ') ?? [])]).filter(a => a != null))
   const others = [...new Set([...addresses].slice(0, 300).map(email => findByAddress({ email })?.id).filter(id => id != null && id !== contactId))] as string[]
   if (!others.length) return []
   const threads = new Set(mail.map(m => `${m.box}/${m.thread}`))
-  return db.select({ id: messages.id, box: messages.mailboxId, thread: messages.threadId }).from(messages).where(and(inArray(messages.contactId, others), eq(messages.provider, 'gmail'), isNotNull(messages.threadId))).all().filter(m => threads.has(`${m.box}/${m.thread}`)).map(m => m.id)
+  return db.select({ id: messages.id, box: messages.mailboxId, thread: messages.threadId }).from(messages).where(and(inArray(messages.contactId, others), REAL_EMAIL, isNotNull(messages.threadId))).all().filter(m => threads.has(`${m.box}/${m.thread}`)).map(m => m.id)
 }
 /** Oldest first. `before` pages back through history. `threads` adds what others wrote in the email threads this person is in, for people to read. AI and automations only go by what this person got and wrote. */
 export function listMessages(q: { conversationId?: string; contactId?: string; before?: number; limit?: number; threads?: boolean }): MessageView[] {

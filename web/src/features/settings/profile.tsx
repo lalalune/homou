@@ -20,7 +20,7 @@ import { CodeSetup, PasswordForm } from '@/features/team/password'
 import { theirs, useMyWorkspaces, WorkspaceList } from '@/features/workspaces/list'
 import { api, type ApiError, showError, uploadFile } from '@/lib/api'
 import { ago, dayLabel, phoneText } from '@/lib/format'
-import { ME, putBack, queryClient, TEAM_DOOR, useMe } from '@/lib/queries'
+import { ME, putBack, queryClient, TEAM_DOOR, useMailboxes, useMe } from '@/lib/queries'
 import { Signature, TimeZone } from './business'
 import { MyBookingPage } from './calendars'
 import { MyMailboxes } from './google-account'
@@ -43,7 +43,7 @@ export function ProfileSettings() {
   return (
     <div className="space-y-10">
       <Details me={me} />
-      <Group id="connections" title="My email and calendar" description={me.alone ? 'Your own account at Google.' : 'Your own account at Google. Nobody else can connect, open or disconnect it.'}><MyMailboxes /></Group>
+      <Group id="connections" title="My email and calendar" description={me.alone ? 'Your own email, and your calendar at Google.' : 'Your own email, and your calendar at Google. Nobody else can connect, open or disconnect them.'}><MyMailboxes /></Group>
       <MyCalendars />
       {signsIn(me) && <>
         {!me.alone && <Group id="calls" title="Calls"><MyNumbers /></Group>}
@@ -59,7 +59,7 @@ export function ProfileSettings() {
 const Field = ({ id: name, label, hint, wide, children }: { id?: string; label: string; hint?: ReactNode; wide?: boolean; children: (id: string) => ReactNode }) => { const id = useId(); return <div id={name} className={`min-w-0 scroll-mt-28 ${wide ? 'sm:col-span-2' : ''}`}><label htmlFor={id} className="mb-1.5 block text-[13px] font-medium">{label}</label>{children(id)}{hint && <p className="mt-1.5 text-[13px] text-pretty text-muted-foreground">{hint}</p>}</div> }
 
 function Details({ me }: { me: MeNow }) {
-  const { hash } = useLocation(), box = useRef<HTMLDivElement>(null)
+  const { hash } = useLocation(), box = useRef<HTMLDivElement>(null), { data: boxes = [] } = useMailboxes(), link = 'text-foreground underline-offset-4 hover:underline'
   useEffect(() => { if (hash.startsWith('#owner')) box.current?.querySelector<HTMLElement>(`${hash} input`)?.focus() }, [hash])
   const text = (value: string | null) => value?.trim() || null
   return (
@@ -73,7 +73,7 @@ function Details({ me }: { me: MeNow }) {
           <Field id="ownerPhone" label="Phone">{id => <FieldInput id={id} kind="phone" value={me.phone} onChange={v => void save({ phone: text(v) })} />}</Field>
           {/* The first person's is the one of the business. */}
           {me.id !== FIRST_ID && <Field label="Time zone">{id => <TimeZone id={id} value={me.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} onChange={timezone => void save({ timezone })} />}</Field>}
-          <div id="signature" className="col-span-full min-w-0 scroll-mt-28"><p className="mb-1.5 text-[13px] font-medium">Signature</p><Signature value={me.signature} onSave={signature => void save({ signature })} />{me.id === FIRST_ID && <p className="mt-1.5 text-[13px] text-pretty text-muted-foreground">Goes at the end of the emails you send from here. You can turn it off under <Link to="/settings/connections#google" className="text-foreground underline-offset-4 hover:underline">Google</Link>.</p>}</div>
+          <div id="signature" className="col-span-full min-w-0 scroll-mt-28"><p className="mb-1.5 text-[13px] font-medium">Signature</p><Signature value={me.signature} onSave={signature => void save({ signature })} />{me.id === FIRST_ID && <p className="mt-1.5 text-[13px] text-pretty text-muted-foreground">Goes at the end of the emails you send from here. {boxes.length && !boxes.some(m => m.provider === 'google') ? <>Each mailbox can have another one, or none, under <Link to="/workflows?tab=mailboxes" className={link}>Mailboxes</Link>.</> : <>You can turn it off under <Link to="/settings/connections#google" className={link}>Google</Link>.</>}</p>}</div>
         </div>
       </div>
     </Group>
@@ -173,6 +173,7 @@ function SigningIn({ me }: { me: MeNow }) {
       {!!devices?.length && (
         <div className="mt-6">
           <div className="mb-1.5 flex h-7 items-center justify-between"><p className="text-[13px] font-medium">Where you are signed in</p>{devices.length > 1 && <Button variant="ghost" size="xs" className="-mr-1.5 text-muted-foreground" onClick={() => void end('others')}>Sign out everywhere else</Button>}</div>
+          {devices.length > 1 && <p className="mb-2 text-[13px] text-pretty text-muted-foreground">Signing out everywhere else also cuts off the apps you connected under API & MCP.</p>}
           <ul className="divide-y rounded-lg border">{devices.map(d => <li key={d.id} className="flex items-center gap-3 px-4 py-2.5"><span className="min-w-0 flex-1 truncate">{d.device ?? 'A browser'}<span className="ml-2 text-[13px] text-muted-foreground">{d.here ? 'This one' : ago(d.seenAt)}</span></span><Button variant="ghost" size="xs" onClick={() => void (d.here ? signOut() : end(d.id))}>Sign out</Button></li>)}</ul>
         </div>
       )}

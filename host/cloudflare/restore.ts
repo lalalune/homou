@@ -10,7 +10,7 @@ import { setKeys, writePart, type About } from '../../server/host/pack.ts'
 export const DIR = '/app/data/backups'
 export type Head = { about: About; parts: number[] }
 /** Who works here and how they get in is what it is today, and so is the address. */
-const TODAY = ['members', 'audit', 'member_logins', 'sessions', 'links', 'sign_in_steps', 'sign_in_tries']
+const TODAY = ['members', 'audit', 'member_logins', 'sessions', 'api_tokens', 'links', 'sign_in_steps', 'sign_in_tries']
 /** A copy is its head in one line, and then the parts, one after the other. */
 export function headOf(name: string): { head: Head; from: number } {
   const start = shelf.read(name, 0, shelf.PIECE, DIR), end = start.indexOf(10)
@@ -44,7 +44,7 @@ export function goBack() {
       for (const row of still) insert('settings', row)
       const has = (t: string) => (db.pragma(`table_info(${t})`) as { name: string }[]).map(c => c.name)
       if (has('members').length) db.exec(`update members set status = 'left'`)
-      for (const [t, rows] of today) { const known = has(t); if (known.length && t !== 'members' && t !== 'audit') db.exec(`delete from ${t}`); for (const row of rows) insert(t, row, known.filter(c => c in row)) }
+      for (const [t, rows] of today) { const known = has(t); if (!known.length) continue; if (t !== 'members' && t !== 'audit') db.exec(`delete from ${t}`); for (const row of rows) insert(t, row, known.filter(c => c in row)) }
       // As in server/lib/backup.ts: what an old copy says is not handed over any more.
       if (has('members').length) db.exec(`update members set status = 'left', leaving = null where status = 'leaving'`)
     })

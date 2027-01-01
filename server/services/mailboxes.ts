@@ -2,7 +2,7 @@ import { Resolver } from 'node:dns/promises'
 import { TZDate } from '@date-fns/tz'
 import { startOfDay } from 'date-fns'
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
-import { boxesOf, type DnsHealth, type Mailbox, type MailboxView } from '../../shared/campaigns.ts'
+import { boxesOf, SENT_BY, type DnsHealth, type EmailProvider, type Mailbox, type MailboxView } from '../../shared/campaigns.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { Workflow } from '../../shared/types.ts'
 import type { GoogleAppView } from '../../shared/views.ts'
@@ -12,8 +12,11 @@ import { firstMidnight } from '../lib/day.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
-import { accountIds, inAccount, isConnected, isSomebodys, MAIN, mainAccount, patchState, saveApp, startSignIn, state, toPerson, type Began } from '../providers/google-auth.ts'
-import { accountHealth, checkGoogle, checkSoon, disconnectAccount, googleConnected, useAccountFor } from '../providers/google-sync.ts'
+import { checkMailServer, disconnectAnyMailbox, isProviderConnected, mailboxHealth, mainEmailAccount, readsMail, SMTP_SUPPORTED } from '../providers/email-adapter.ts'
+import { REAL_EMAIL } from '../providers/email-compose.ts'
+import { accountIds, inAccount, isConnected, isSomebodys, MAIN, patchState, saveApp, startSignIn, state, toPerson, type Began } from '../providers/google-auth.ts'
+import { checkSoon, googleConnected, useAccountFor } from '../providers/google-sync.ts'
+import { forgetMailbox, mailboxState, patchMailbox } from '../providers/mailbox-keys.ts'
 import { sayWhen } from '../workflows/time.ts'
 import { notify } from './activity.ts'
 import { note } from './audit.ts'
@@ -24,7 +27,7 @@ import { limitToday, protection, REAL, tooManyBack } from './protection.ts'
 const DAY = 86_400_000
 
 /** Removed mailboxes by address, so that adding one again carries on with its numbers and settings. */
-const removed = () => getSetting<Record<string, Mailbox>>('old_mailboxes') ?? {}
+export const removed = () => getSetting<Record<string, Mailbox>>('old_mailboxes') ?? {}
 /** The address of every mailbox there is or was, by id. Reports outlive a mailbox. */
 export const mailboxEmails = () => new Map([...Object.values(removed()), ...db.select().from(mailboxes).all()].map(m => [m.id, m.email]))
 
@@ -32,17 +35,20 @@ export const mailboxEmails = () => new Map([...Object.values(removed()), ...db.s
 function remember(id: string, memberId?: string | null) {
   const email = inAccount(id, state).email!, { [email]: before, ...others } = removed()
   // Every new one only brings in people who are here, until somebody says otherwise. Everybody who sees a contact reads the email with them, so a teammate's own does not reach back either.
-  db.insert(mailboxes).values({ ...before, knownOnly: true, id, email, ...(memberId !== undefined && { memberId, othersSend: before?.memberId === memberId && before.othersSend }), ...(isTeammate(memberId) && { importDays: 0 }) })
+  db.insert(mailboxes).values({ ...before, provider: 'google', config: null, knownOnly: true, id, email, ...(memberId !== undefined && { memberId, othersSend: before?.memberId === memberId && before.othersSend }), ...(isTeammate(memberId) && { importDays: 0 }) })
     // While somebody works alone, one that was only for automations can become their own that way.
-    .onConflictDoUpdate({ target: mailboxes.id, set: { email, ...(memberId && alone() && { memberId }) } }).run()
+    .onConflictDoUpdate({ target: mailboxes.id, set: { email, provider: 'google', config: null, ...(memberId && alone() && { memberId }) } }).run()
+  db.update(mailboxes).set({ dailyLimit: sql`min(${mailboxes.dailyLimit}, ${MOST_AT_GOOGLE})`, rampStart: sql`min(${mailboxes.rampStart}, ${MOST_AT_GOOGLE})` }).where(eq(mailboxes.id, id)).run()
+  forgetMailbox(id)
   if (before) setSetting('old_mailboxes', others)
   if (wanted().includes(email)) setWanted(wanted())
   changed('mailboxes')
 }
 const isTeammate = (memberId: string | null | undefined) => !!memberId && memberId !== FIRST_ID
+const isGoogle = (id: string) => (db.select({ provider: mailboxes.provider }).from(mailboxes).where(eq(mailboxes.id, id)).get()?.provider ?? 'google') === 'google'
 /** Somebody alone never said whose an account is, so it goes by what it is used for (isOwn). Before that changes it is written down, and the account stays where they found it. */
 function keepPlace(...ids: string[]) {
-  if (alone()) for (const id of ids) if (isSomebodys(id)) db.update(mailboxes).set({ memberId: FIRST_ID }).where(eq(mailboxes.id, id)).run(); else inAccount(id, () => patchState({ shared: true }))
+  if (alone()) for (const id of ids.filter(isGoogle)) if (isSomebodys(id)) db.update(mailboxes).set({ memberId: FIRST_ID }).where(eq(mailboxes.id, id)).run(); else inAccount(id, () => patchState({ shared: true }))
 }
 function forget(id: string) {
   const row = db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get()
@@ -51,7 +57,7 @@ function forget(id: string) {
 }
 
 /** The mailboxes an automation sends from. A list without one picked goes out from the main one. */
-const usedBy = ({ settings: { email, sending } }: Pick<Workflow, 'settings'>, all: Pick<Mailbox, 'id' | 'tags'>[]) => { const picked = boxesOf(email, all); return picked.length || email?.mailboxTags?.length || !sending ? picked : [mainAccount()] }
+const usedBy = ({ settings: { email, sending } }: Pick<Workflow, 'settings'>, all: Pick<Mailbox, 'id' | 'tags'>[]) => { const picked = boxesOf(email, all); return picked.length || email?.mailboxTags?.length || !sending ? picked : [mainEmailAccount()] }
 
 type Numbers = { today: number; sent: number; contacted: number; replied: number; bounced: number }
 /** Emails of automations that really went out, per mailbox: today, ever, and in the last 30 days. */
@@ -66,13 +72,13 @@ function numbers(today: number) {
 
 const domainOf = (email: string) => email.split('@')[1]
 /** Whether emails from here are likely to arrive, with the one thing most worth knowing. One or two that came back say nothing yet. */
-function healthOf({ email, dns }: Mailbox, n: Numbers): Pick<MailboxView, 'health' | 'healthNote'> {
+function healthOf({ email, provider, dns }: Mailbox, n: Numbers): Pick<MailboxView, 'health' | 'healthNote'> {
   const domain = domainOf(email), back = n.bounced >= 3 ? n.bounced / n.sent : 0, percent = `${Math.round(back * 100)}%`, most = protection().bounceLimit / 100
   const found: [MailboxView['health'], unknown, string][] = [
     ['bad', back > most, `${percent} of its emails bounced. Pause it and check the addresses on your lists.`],
     ['bad', dns && !dns.mx, `Replies cannot reach ${domain}, because it is not set up to receive email.`],
-    ['bad', dns && !dns.spf, `${domain} does not say yet that Google may send its email, so a lot of it lands in spam.`],
-    ['bad', dns && !dns.dkim, `Emails from ${domain} are not signed yet, so a lot of them land in spam.`],
+    ['bad', dns && !dns.spf, `${domain} does not say yet that ${SENT_BY[provider]} may send its email, so a lot of it lands in spam.`],
+    ['bad', dns?.dkim === false, `Emails from ${domain} are not signed yet, so a lot of them land in spam.`],
     ['watch', back > Math.min(0.02, most / 2), `${percent} of its emails bounced. Under ${Math.min(2, protection().bounceLimit / 2)}% is healthy.`],
     ['watch', dns && !dns.dmarc, `${domain} has no DMARC record. Gmail and Outlook expect one from senders like you.`],
     ['watch', n.contacted >= 100 && n.replied / n.contacted < 0.01, 'Hardly anyone replies. The emails may be landing in spam, or need another wording.'],
@@ -88,16 +94,16 @@ function allMailboxes(): MailboxView[] {
   if (inAccount(MAIN, isConnected) && !db.select().from(mailboxes).where(eq(mailboxes.id, MAIN)).get()) remember(MAIN)
   const { timezone } = getAccount(), today = firstMidnight(startOfDay(new TZDate(Date.now(), timezone)).getTime(), timezone), all = numbers(today)
   const others = new Map(db.select({ id: emailSends.mailboxId, n: sql<number>`count(*)` }).from(emailSends).where(and(isNull(emailSends.workflowId), eq(emailSends.practice, false), gte(emailSends.sentAt, today))).groupBy(emailSends.mailboxId).all().map(o => [o.id, o.n]))
-  const main = mainAccount()
+  const main = mainEmailAccount()
   const rows = db.select().from(mailboxes).orderBy(sql`${mailboxes.id} <> ${main}`, mailboxes.createdAt, mailboxes.email).all()
   const inUse = db.select({ settings: workflows.settings }).from(workflows).all().flatMap(w => usedBy(w, rows))
   return rows.map(m => {
-    const n = all.get(m.id) ?? { today: 0, sent: 0, contacted: 0, replied: 0, bounced: 0 }, { problem: trouble, ...now } = accountHealth(m.id)
+    const n = all.get(m.id) ?? { today: 0, sent: 0, contacted: 0, replied: 0, bounced: 0 }, { problem: trouble, ...now } = mailboxHealth(m)
     // Its sign-in was lost, for example with a backup that was put back without its key.
-    const problem = now.connected ? trouble : { message: 'This mailbox is not connected any more. Sign in again to go on.', fix: 'sign_in' as const }
+    const problem = now.connected || (trouble && m.provider !== 'google') ? trouble : { message: `This mailbox is not connected any more. ${m.provider === 'google' ? 'Sign in again' : 'Update its login'} to go on.`, fix: m.provider === 'google' ? 'sign_in' as const : 'credentials' as const }
     return {
       ...m, ...now, main: m.id === main, problem: problem?.message ?? null, fix: problem?.fix ?? null,
-      sentToday: n.today, limitToday: limitToday(m), otherToday: others.get(m.id) ?? 0, answersLost: !!m.replyTo && !accountFor(m.replyTo),
+      sentToday: n.today, limitToday: limitToday(m), otherToday: others.get(m.id) ?? 0, answersLost: m.replyTo ? !accountFor(m.replyTo) : !now.readsMail,
       stats30d: { sent: n.sent, replied: n.replied, bounced: n.bounced }, ...healthOf(m, n), automations: inUse.filter(id => id === m.id).length,
     }
   })
@@ -110,20 +116,28 @@ export function getMailbox(id: string): MailboxView {
 /** The connected account that gets what is sent to this address. */
 export function accountFor(address: string): string | null {
   const plain = (a: string) => a.toLowerCase().replace(/\+[^@]*(?=@)/, ''), at = plain(address)
-  return db.select({ id: mailboxes.id, email: mailboxes.email }).from(mailboxes).all().find(m => (plain(m.email) === at || inAccount(m.id, state).ownAddresses.some(own => plain(own) === at)) && accountHealth(m.id).connected)?.id ?? null
+  return db.select().from(mailboxes).all().find(m => (plain(m.email) === at || inAccount(m.id, state).ownAddresses.some(own => plain(own) === at)) && mailboxHealth(m).connected && readsMail(m))?.id ?? null
 }
 export type MailboxPatch = Partial<Pick<Mailbox, 'name' | 'signature' | 'paused' | 'dailyLimit' | 'rampUp' | 'rampStart' | 'rampStep' | 'gapMin' | 'gapExtra' | 'tags' | 'replyTo' | 'skipWords' | 'knownOnly' | 'importDays' | 'memberId' | 'othersSend'> & Pick<MailboxView, 'main' | 'syncMail' | 'newContactsFromMail' | 'syncCalendar'>>
+const MOST_AT_GOOGLE = 500
 export function updateMailbox(id: string, { main, syncMail, newContactsFromMail, syncCalendar, ...values }: MailboxPatch): MailboxView {
-  const before = getMailbox(id), patch: Partial<Mailbox> = { ...values, ...(values.replyTo?.toLowerCase() === before.email && { replyTo: null }) }
+  const before = getMailbox(id), google = before.provider === 'google', patch: Partial<Mailbox> = { ...values, ...(values.replyTo?.toLowerCase() === before.email && { replyTo: null }) }
+  if (google && ((values.dailyLimit ?? 0) > MOST_AT_GOOGLE || (values.rampStart ?? 0) > MOST_AT_GOOGLE)) throw new AppError(`Google blocks accounts that send this much. ${MOST_AT_GOOGLE} is the most.`)
   // Written in another case it is still the same tag, and automations go by it.
   if (patch.tags) { const known = db.select({ tags: mailboxes.tags }).from(mailboxes).all().flatMap(m => m.tags); patch.tags = patch.tags.map(t => known.find(k => k.toLowerCase() === t.toLowerCase()) ?? t) }
   // Switched by hand, so it is not the CRM's doing any more. Carrying on also ends a rest, and what came back before does not count again.
   if (patch.paused !== undefined) Object.assign(patch, { pausedReason: null, ...(!patch.paused && { restUntil: null, ...(before.pausedReason && { bouncesFrom: Date.now() }) }) })
   // Two names for one switch.
   if (values.knownOnly !== undefined) newContactsFromMail = !values.knownOnly
-  if (main) keepPlace(id, mainAccount()); else if (syncCalendar !== undefined) keepPlace(id)
+  if (main) keepPlace(id, mainEmailAccount()); else if (syncCalendar !== undefined) keepPlace(id)
   const uses = Object.fromEntries(Object.entries({ syncMail, newContactsFromMail, syncCalendar }).filter(([, v]) => v !== undefined))
-  if (Object.keys(uses).length) inAccount(id, () => useAccountFor(uses))
+  if (google && Object.keys(uses).length) inAccount(id, () => useAccountFor(uses))
+  if (!google && newContactsFromMail !== undefined) {
+    const { asksFrom } = mailboxState(id)
+    patch.knownOnly = !newContactsFromMail
+    if (asksFrom != null) patchMailbox(id, { asksFrom: null, ...(newContactsFromMail && before.provider === 'smtp' && { lastUid: asksFrom, answeredAt: Date.now() }) })
+  }
+  if (!google && syncMail !== undefined) patch.config = { ...before.config, syncMail }
   if (values.memberId !== undefined && values.memberId !== before.memberId) {
     const person = memberOf(values.memberId)
     if (values.memberId && !(person && isHere(person))) throw new AppError('This person is not in your team any more. Pick somebody else.', { status: 404, code: 'not_found' })
@@ -134,9 +148,9 @@ export function updateMailbox(id: string, { main, syncMail, newContactsFromMail,
   if (main && isTeammate(patch.memberId === undefined ? before.memberId : patch.memberId)) throw new AppError('Only yours or the team\'s can be the main one.', { status: 409 })
   if (main) {
     // The rule for whose emails come in stands in another place for the main one. It stays what it was, for this one and for the one before it.
-    const rules = [mainAccount(), id].map(box => [box, mailRules(box).everyone] as const)
+    const rules = [mainEmailAccount(), id].map(box => [box, mailRules(box).everyone] as const)
     setSetting('main_account', id)
-    for (const [box, everyone] of rules) { inAccount(box, () => patchState({ newContactsFromMail: everyone })); db.update(mailboxes).set({ knownOnly: !everyone }).where(eq(mailboxes.id, box)).run() }
+    for (const [box, everyone] of rules) { if (isGoogle(box)) inAccount(box, () => patchState({ newContactsFromMail: everyone })); db.update(mailboxes).set({ knownOnly: !everyone }).where(eq(mailboxes.id, box)).run() }
   }
   if (Object.keys(patch).length) db.update(mailboxes).set(patch).where(eq(mailboxes.id, id)).run()
   changed('mailboxes', 'calendars', 'google')
@@ -179,11 +193,12 @@ export function restMailbox(id: string) {
   if (!m) return
   db.update(mailboxes).set({ restUntil: until }).where(eq(mailboxes.id, id)).run()
   changed('mailboxes', 'workflows')
-  if ((m.restUntil ?? 0) < Date.now() - DAY) notify('Google wants a mailbox to slow down', { body: `${m.email} sent as much as Google allows for now. The next try is ${sayWhen(until)}, and it goes on by itself. If this happens again, lower how many it may send a day.`, link: link(id), ...toPerson(id) })
+  const who = SENT_BY[m.provider]
+  if ((m.restUntil ?? 0) < Date.now() - DAY) notify(`${who[0].toUpperCase()}${who.slice(1)} wants a mailbox to slow down`, { body: `${m.email} sent as much as ${who} allows for now. The next try is ${sayWhen(until)}, and it goes on by itself. If this happens again, lower how many it may send a day.`, link: link(id), ...toPerson(id) })
 }
 export async function removeMailbox(id: string, deleteMail: boolean) {
   const { email } = getMailbox(id)
-  await disconnectAccount(id, deleteMail)
+  await disconnectAnyMailbox(id, deleteMail)
   forget(id)
   note('disconnected', { detail: { name: email } })
 }
@@ -200,14 +215,15 @@ export async function saveGoogleApp(...how: Parameters<typeof saveApp>): Promise
  */
 export function connectAccount({ mine, ...input }: { tag: string; account?: string; email?: string; calendar?: boolean; mine?: boolean; began?: Began }) {
   const me = alone() ? null : acting(), whose = mine || (me && !isAdmin(me)) ? me?.id ?? FIRST_ID : null, own = isTeammate(whose)
+  if (input.account && !isGoogle(input.account)) throw new AppError('This mailbox is not at Google. Change its login under Settings, Connections.', { status: 409 })
   if (input.account && input.calendar) keepPlace(input.account)
   return startSignIn({
     ...input, email: input.account ? getMailbox(input.account).email : input.email?.trim().toLowerCase(), calendar: input.calendar || (own && !input.account),
     // The first one with a calendar gets the place that an older copy of the CRM knows as the main one. Never a teammate's.
     slotFor: address => {
-      const here = db.select().from(mailboxes).where(eq(mailboxes.email, address)).get(), known = here ?? removed()[address], free = !accountIds().includes(MAIN)
+      const here = db.select().from(mailboxes).where(eq(mailboxes.email, address)).get(), before = removed()[address], free = !accountIds().includes(MAIN) && isGoogle(MAIN)
       if (me && here && here.memberId !== me.id && !(here.memberId === null && !whose)) return null
-      return known && (known.id !== MAIN || !free) ? known.id : input.calendar && free && !own ? MAIN : crypto.randomUUID()
+      return here?.id ?? (before && before.id !== MAIN ? before.id : input.calendar && free && !own ? MAIN : crypto.randomUUID())
     },
     connected: (id, news) => { remember(id, me ? whose : whose ?? undefined); googleConnected(news); if (news.isNew) note('connected', { detail: { name: getMailbox(id).email } }); void lookUp(id) },
   })
@@ -219,7 +235,7 @@ export function connectAccount({ mine, ...input }: { tag: string; account?: stri
  */
 export function mailRules(id: string): { everyone: boolean; skipWords: string[]; importDays: number; /** Also what they wrote with people here before it was connected. Not from a teammate's own: nobody else is meant to read that. */ older: boolean } {
   const m = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get(), main = id === MAIN || id === getSetting('main_account')
-  return { everyone: main ? inAccount(id, state).newContactsFromMail : !m?.knownOnly, skipWords: m?.skipWords ?? [], importDays: main ? 0 : m?.importDays ?? 0, older: !isTeammate(m?.memberId) }
+  return { everyone: main && isGoogle(id) ? inAccount(id, state).newContactsFromMail : !m?.knownOnly, skipWords: m?.skipWords ?? [], importDays: main ? 0 : m?.importDays ?? 0, older: !isTeammate(m?.memberId) }
 }
 
 /** Addresses that still have to be connected, from a list the owner pasted. */
@@ -239,14 +255,15 @@ export function mailboxOf(memberId: string): { id: string; email: string } | nul
 /** The mailbox somebody knows, in this thread or at all: the one they wrote to, or the one you wrote to them from since. Failing that the one any other email went out from. */
 export function knownBox(contactId: string, threadId?: string): string | undefined {
   const last = (any: boolean) => db.select({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages)
-    .where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), ne(messages.status, 'failed'), threadId ? eq(messages.threadId, threadId) : undefined, any ? undefined : or(eq(messages.direction, 'in'), eq(messages.source, 'me'))))
+    .where(and(eq(messages.contactId, contactId), REAL_EMAIL, ne(messages.status, 'failed'), threadId ? eq(messages.threadId, threadId) : undefined, any ? undefined : or(eq(messages.direction, 'in'), eq(messages.source, 'me'))))
     .orderBy(desc(messages.createdAt)).limit(1).get()?.id
   return last(false) ?? last(true)
 }
 /** Which mailbox an email to someone starts from. In a thread, only that thread counts. Someone new gets it from the one for everyday email. */
 export function senderFor(contactId: string, threadId?: string): { id: string } {
   const id = (threadId && knownBox(contactId, threadId)) || knownBox(contactId)
-  return { id: id && inAccount(id, isConnected) ? id : mainAccount() }
+  const box = id && db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
+  return { id: id && (box ? isProviderConnected(box) : inAccount(id, isConnected)) ? id : mainEmailAccount() }
 }
 
 const resolver = new Resolver({ timeout: 3_000, tries: 2 })
@@ -254,35 +271,46 @@ const resolver = new Resolver({ timeout: 3_000, tries: 2 })
 export const dns = { txt: async (name: string) => (await resolver.resolveTxt(name)).map(parts => parts.join('')), mx: (name: string) => resolver.resolveMx(name) }
 const orNone = (err: { code?: string }) => { if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') return []; throw err }
 /** Many domains name Google through a record of their provider, so that is followed too. */
-async function allowsGoogle(name: string, depth = 0): Promise<boolean> {
+async function allows(sender: RegExp, name: string, depth = 0): Promise<boolean> {
   const spf = (await dns.txt(name).catch(orNone)).find(r => /^v=spf1\b/i.test(r)) ?? ''
-  if (/\b_spf\.google\.com\b/i.test(spf)) return true
-  for (const [, next] of depth < 3 ? spf.matchAll(/\b(?:include:|redirect=)(\S+)/gi) : []) if (await allowsGoogle(next, depth + 1)) return true
+  if (sender.test(spf)) return true
+  for (const [, next] of depth < 3 ? spf.matchAll(/\b(?:include:|redirect=)(\S+)/gi) : []) if (await allows(sender, next, depth + 1)) return true
   return false
 }
 /** What other mail servers look up before they trust a sender. Null when nobody answers, like without internet. */
-async function readDns(domain: string): Promise<DnsHealth | null> {
-  if (/^(gmail|googlemail)\.com$/.test(domain)) return { checkedAt: Date.now(), spf: true, dkim: true, dmarc: true, mx: true }
+async function readDns(domain: string, provider: EmailProvider): Promise<DnsHealth | null> {
+  if (provider === 'google' && /^(gmail|googlemail)\.com$/.test(domain)) return { checkedAt: Date.now(), spf: true, dkim: true, dmarc: true, mx: true }
   const has = async (name: string, pattern: RegExp) => (await dns.txt(name).catch(orNone)).some(r => pattern.test(r))
   try {
-    const [spf, dkim, dmarc, mx] = await Promise.all([allowsGoogle(domain), has(`google._domainkey.${domain}`, /\bp=[\w+/]/), has(`_dmarc.${domain}`, /^v=DMARC1\b/i), dns.mx(domain).catch(orNone)])
+    const signed = async (...selectors: string[]) => (await Promise.all(selectors.map(s => has(`${s}._domainkey.${domain}`, /\bp=[\w+/]/)))).some(found => found)
+    const looks: Record<EmailProvider, () => [Promise<boolean>, Promise<boolean | null>]> = {
+      google: () => [allows(/\b_spf\.google\.com\b/i, domain), signed('google')],
+      resend: () => [allows(/\bamazonses\.com\b/i, `send.${domain}`), signed('resend')],
+      smtp: () => [has(domain, /^v=spf1\b/i), signed('default', 'dkim', 'mail', 'selector1', 'fm1', 'protonmail', 'zmail').then(found => found || null)],
+    }
+    const [spf, dkim, dmarc, mx] = await Promise.all([...looks[provider](), has(`_dmarc.${domain}`, /^v=DMARC1\b/i), dns.mx(domain).catch(orNone)])
     return { checkedAt: Date.now(), spf, dkim, dmarc, mx: mx.length > 0 }
   } catch { return null }
 }
 /** Looks up SPF, DKIM, DMARC and MX. Without internet the last result stays. */
 export async function lookUp(id: string): Promise<void> {
-  const row = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get(), found = row && await readDns(domainOf(row.email))
+  const row = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get(), found = row && await readDns(domainOf(row.email), row.provider)
   if (!found) return
   db.update(mailboxes).set({ dns: found }).where(eq(mailboxes.id, id)).run()
   changed('mailboxes')
 }
 export async function checkMailbox(id: string): Promise<MailboxView> {
-  getMailbox(id)
-  await Promise.all([lookUp(id), inAccount(id, checkGoogle)])
+  await Promise.all([lookUp(id), checkMailServer(getMailbox(id))])
   return getMailbox(id)
 }
 
 export function startMailboxes() {
   sweepUnsent()
-  void every(3_600_000, 'mailbox health', async () => { for (const m of listMailboxes()) if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id) }, { quiet: true })()
+  if (!SMTP_SUPPORTED && db.select().from(mailboxes).where(eq(mailboxes.provider, 'smtp')).get()) setSetting('practice_mode', false)
+  void every(3_600_000, 'mailbox health', async () => {
+    for (const m of listMailboxes()) {
+      if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id)
+      if (m.provider !== 'google' && m.problem && (m.fix !== 'credentials' || (m.provider === 'smtp' && mailboxState(m.id).trouble?.way === 'out' && !/did not accept the username/.test(m.problem)))) await checkMailServer(m)
+    }
+  }, { quiet: true })()
 }

@@ -13,6 +13,7 @@ const RULES = [
   { value: 'known', label: 'Only people in my contacts', text: 'Everybody else stays in Gmail. Add somebody as a contact, and their email comes in too.', done: 'Only email with people in your contacts comes in' },
   { value: 'all', label: 'Everybody who writes to me', text: 'From now on, everybody you email with becomes a contact. Newsletters are always skipped.', done: 'Email from everybody who writes to you comes in' },
 ] as const
+const textOf = ({ text }: (typeof RULES)[number], boxes: MailboxView[]) => (boxes.every(m => m.provider === 'google') ? text : text.replace('stays in Gmail', 'stays out'))
 const QUESTION = 'Whose emails come into Homou?'
 
 /** Right after connecting. One click answers it, for all that still ask. */
@@ -25,7 +26,7 @@ export function AskWhose({ boxes, className }: { boxes: MailboxView[]; className
       <h4 id={id} className="font-medium">{QUESTION}</h4>
       <p className="mb-3 text-[13px] text-pretty wrap-anywhere text-muted-foreground">From {boxes.length > 3 ? `these ${boxes.length} inboxes` : new Intl.ListFormat('en').format(boxes.map(m => m.email))}. You can change it at any time.</p>
       <div className="grid gap-2 sm:grid-cols-2">
-        {RULES.map(r => <Button key={r.value} type="button" variant="outline" onClick={() => answer(r)} className="h-auto flex-col items-start justify-start gap-0.5 px-3 py-2.5 text-left whitespace-normal"><span>{r.label}</span><span className="text-[13px] font-normal text-pretty text-muted-foreground">{r.text}</span></Button>)}
+        {RULES.map(r => <Button key={r.value} type="button" variant="outline" onClick={() => answer(r)} className="h-auto flex-col items-start justify-start gap-0.5 px-3 py-2.5 text-left whitespace-normal"><span>{r.label}</span><span className="text-[13px] font-normal text-pretty text-muted-foreground">{textOf(r, boxes)}</span></Button>)}
       </div>
     </section>
   )
@@ -37,7 +38,7 @@ export function WhoseMail({ account: m }: { account: MailboxView }) {
     <div className={cn(!m.syncMail && 'opacity-50')}>
       <p id={id} className="mb-2 font-medium">{QUESTION}</p>
       <RadioGroup aria-labelledby={id} disabled={!m.syncMail} value={m.newContactsFromMail ? 'all' : 'known'} onValueChange={v => void patchMailbox(m.id, { newContactsFromMail: v === 'all' })} className="gap-2.5">
-        {RULES.map(r => <label key={r.value} className="flex items-start gap-2.5"><RadioGroupItem value={r.value} className="mt-0.5" /><span className="min-w-0 flex-1">{r.label}<span className="block text-[13px] text-pretty text-muted-foreground">{r.text}</span></span></label>)}
+        {RULES.map(r => <label key={r.value} className="flex items-start gap-2.5"><RadioGroupItem value={r.value} className="mt-0.5" /><span className="min-w-0 flex-1">{r.label}<span className="block text-[13px] text-pretty text-muted-foreground">{textOf(r, [m])}</span></span></label>)}
       </RadioGroup>
     </div>
   )

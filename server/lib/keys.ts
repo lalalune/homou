@@ -8,6 +8,7 @@ const SHAPES: [RegExp, string][] = [
   [/^(github_pat_|gh[pousr]_)/, 'a GitHub token'],
   [/^GOCSPX-/, 'the secret of a Google app'], [/\.apps\.googleusercontent\.com$/, 'the client ID of a Google app'], [/^AIza[\w-]{30,}$/, 'a Google API key'],
   [/^AC[0-9a-f]{32}$/i, 'a Twilio Account SID'], [/^SK[0-9a-f]{32}$/i, 'a Twilio API key'],
+  [/^re_[A-Za-z0-9_]{20,}$/, 'a Resend API key'],
 ]
 /** "That is a GitHub token." for a key that belongs to something else. Null when it could be the right one (`own`), or nobody knows. */
 export function otherKey(text: string, ...own: string[]): string | null {

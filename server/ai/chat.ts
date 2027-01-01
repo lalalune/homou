@@ -1,5 +1,5 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm'
-import type { ModelChoice } from '../../shared/models.ts'
+import type { Effort, ModelChoice } from '../../shared/models.ts'
 import type { AiRun, AiStep } from '../../shared/types.ts'
 import { aiRuns, aiThreads, db, files } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
@@ -28,6 +28,8 @@ export type ChatInput = {
   /** The address they are looking at. */
   context?: { path?: string }
   model?: ModelChoice
+  effort?: Effort
+  rush?: boolean
   fileIds?: string[]
   /** The last question of the chat, which this one takes the place of. */
   replaces?: string | null
@@ -102,7 +104,7 @@ async function remember(threadId: string) {
   const { older } = split(getThread(threadId)), memory = getSetting<Memory>(memoryKey(threadId)), fresh = older.filter(r => r.createdAt > (memory?.upTo ?? 0))
   if (!fresh.length) return
   const { text } = await askText({
-    kind: 'summary', title: 'Sum up a long chat', model: 'fast',
+    kind: 'summary', title: 'Sum up a long chat', model: 'fast', knowledge: false,
     system: 'You keep the memory of a long chat between the owner and their assistant. Write what the assistant needs to carry on: what the owner wants, what was decided, what was done, names, numbers and links exactly as they are, and what is still open. Leave out small talk and anything that was replaced later. At most 400 words, as short notes.',
     prompt: `${memory ? `The memory so far:\n${memory.text}\n\n` : ''}What was said since:\n${fence('the chat', fresh.map(r => said(r, 3000)).join('\n\n'), 60_000)}\n\nWrite the whole memory anew.`,
   })
@@ -113,7 +115,7 @@ async function nameThread(run: AiRun) {
   const id = run.threadId!
   if (!run.output || db.select().from(aiThreads).where(eq(aiThreads.id, id)).get()?.title) return
   const { text } = await askText({
-    kind: 'other', title: 'Name a chat', model: 'fast',
+    kind: 'other', title: 'Name a chat', model: 'fast', knowledge: false,
     system: 'You write titles for a list of past chats. A title is a short label, not a sentence: at most five words on what it is about, with the name of the person or thing when there is one. Only the first word and names get a capital. No quotes, no full stop, and not the word chat. Answer with the title only. Good titles:\nReply to Daniel Okafor\nPricing a service business\nInvoice 1042\nHolidays and Friday hours',
     prompt: `${fence('what was said', `Owner: ${run.prompt || '(only files)'}\n\nAssistant: ${run.output.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').slice(0, 1200)}`, 3000)}\n\nThe title, in at most five words:`,
   })
@@ -131,7 +133,7 @@ export async function afterAnswer(run: AiRun) {
 // ---- One question ----
 
 /** One question to Ask AI. The run is returned straight away and keeps going even if the chat is closed. */
-export function startChat({ threadId, message, context = {}, model = 'smart', fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
+export function startChat({ threadId, message, context = {}, model = 'smart', effort, rush, fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
   assertReady({ model })
   if (!message.trim() && !fileIds.length) throw new AppError('Ask something first')
   assertReadable(fileIds)
@@ -151,7 +153,7 @@ export function startChat({ threadId, message, context = {}, model = 'smart', fi
   const files = [{ fileIds, now: true }, ...split(earlier).recent.toReversed().map(r => ({ fileIds: r.fileIds, now: false }))].filter(q => q.fileIds.length)
   const topics = topicsFor({ said: [message, ...earlier.slice(-3).map(r => r.prompt).toReversed()], path: context.path, used: earlier.slice(-3).flatMap(r => r.steps.flatMap(s => (s.type === 'tool' ? [s.name] : []))) })
   const start = (given: { fileIds: string[]; text: string } | null) => runSession({
-    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), maxSteps: 30, fileIds: given?.fileIds, topics,
+    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), effort, rush, maxSteps: 30, fileIds: given?.fileIds, topics,
     system: [basePrompt(), knowledgeText(), HOW].filter(Boolean).join('\n\n'),
     prompt: [
       rightNow(), history(run.threadId!, earlier), context.path && `The owner is on the screen ${context.path.slice(0, 300)}${seen?.text ? `. On it:\n${seen.text}` : ''}`, given?.text,

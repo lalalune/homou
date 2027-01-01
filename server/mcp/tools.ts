@@ -86,7 +86,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'homou_contacts',
-    description: 'List, query, deduplicate, create, update, delete, merge, tag, and CSV import/export contacts.',
+    description: 'List, query, deduplicate, create, update, delete, merge, tag, and CSV import/export contacts. A token that has to ask brings in people with import and not with import_csv.',
     inputSchema: opSchema(['list', 'query', 'get', 'existing', 'duplicates', 'create', 'update', 'delete', 'merge', 'tag', 'import', 'import_csv', 'export_csv'], {
       id: { type: 'string', description: 'Contact id' },
       ids: { type: 'array', items: { type: 'string' } },
@@ -214,7 +214,6 @@ export const MCP_TOOLS: McpToolDef[] = [
       search: { type: 'string' },
       subject: { type: 'string' },
       body: { type: 'string' },
-      summary: { type: 'string' },
       limit: { type: 'integer' },
       data: { type: 'object' },
     }),
@@ -237,7 +236,7 @@ export const MCP_TOOLS: McpToolDef[] = [
           const input = channel === 'sms'
             ? { contactId, body: String(args.body ?? ''), ...obj(args.data) }
             : { contactId, subject: String(args.subject ?? '(no subject)'), body: String(args.body ?? ''), ...obj(args.data) }
-          return call({ method: 'POST', path: '/ai/approvals', body: { tool, input, summary: str(args.summary) ?? `Draft ${channel} message`, contactId } })
+          return call({ method: 'POST', path: '/ai/approvals', body: { tool, input } })
         }
         default: throw new Error(`Unknown inbox op "${String(args.op)}"`)
       }
@@ -411,13 +410,12 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'homou_approvals',
-    description: 'List, stage, edit, deny, or approve pending requests. Tokens set to always_ask cannot self-approve.',
+    description: 'List, stage, edit, deny, or approve pending requests. A token that has to ask may only list and stage them, and a person decides. To stage, give the name of a CRM tool and its input: send_email, send_sms, message_people, book_appointment, update_appointment, add_people_to_workflow, switch_workflow, merge_contacts, delete_record and others from GET /ai/tools.',
     inputSchema: opSchema(['list', 'count', 'get', 'stage', 'edit', 'approve', 'deny'], {
       id: { type: 'string' },
       status: { type: 'string', enum: ['pending', 'approved', 'denied', 'failed', 'expired'] },
       tool: { type: 'string' },
       input: { type: 'object' },
-      summary: { type: 'string' },
       contactId: { type: 'string' },
       data: { type: 'object' },
     }),
@@ -426,7 +424,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         case 'list': return call({ method: 'GET', path: '/ai/approvals', query: queryOf(args, ['status']) })
         case 'count': return call({ method: 'GET', path: '/ai/approvals/count' })
         case 'get': return call({ method: 'GET', path: `/ai/approvals/${enc(reqId(args))}` })
-        case 'stage': return call({ method: 'POST', path: '/ai/approvals', body: { tool: args.tool, input: args.input ?? obj(args.data), summary: args.summary, contactId: args.contactId } })
+        case 'stage': return call({ method: 'POST', path: '/ai/approvals', body: { tool: args.tool, input: args.input ?? obj(args.data), contactId: args.contactId } })
         case 'edit': return call({ method: 'PATCH', path: `/ai/approvals/${enc(reqId(args))}`, body: { args: args.input ?? obj(args.data) } })
         case 'approve': return call({ method: 'POST', path: `/ai/approvals/${enc(reqId(args))}/approve`, body: obj(args.data) })
         case 'deny': return call({ method: 'POST', path: `/ai/approvals/${enc(reqId(args))}/deny` })
@@ -440,7 +438,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     inputSchema: opSchema(['list_locks', 'acquire_lock', 'renew_lock', 'release_lock', 'list_blocked', 'add_blocked', 'remove_blocked'], {
       id: { type: 'string', description: 'Never-email entry id' },
       targetKey: { type: 'string', description: 'Lock key such as contact:<id>' },
-      ownerId: { type: 'string' },
+      ownerId: { type: 'string', description: 'Only for list_locks: the locks of this person' },
       fencingToken: { type: 'integer' },
       ttlSeconds: { type: 'integer' },
       values: { type: 'array', items: { type: 'string' } },
@@ -452,9 +450,9 @@ export const MCP_TOOLS: McpToolDef[] = [
     async run(args, call) {
       switch (args.op) {
         case 'list_locks': return call({ method: 'GET', path: '/locks', query: queryOf(args, ['targetKey', 'ownerId']) })
-        case 'acquire_lock': return call({ method: 'POST', path: '/locks/acquire', body: { targetKey: reqId(args, 'targetKey'), ownerId: args.ownerId, ttlSeconds: args.ttlSeconds } })
-        case 'renew_lock': return call({ method: 'POST', path: '/locks/renew', body: { targetKey: reqId(args, 'targetKey'), ownerId: args.ownerId, fencingToken: args.fencingToken, ttlSeconds: args.ttlSeconds } })
-        case 'release_lock': return call({ method: 'POST', path: '/locks/release', body: { targetKey: reqId(args, 'targetKey'), ownerId: args.ownerId, fencingToken: args.fencingToken } })
+        case 'acquire_lock': return call({ method: 'POST', path: '/locks/acquire', body: { targetKey: reqId(args, 'targetKey'), ttlSeconds: args.ttlSeconds } })
+        case 'renew_lock': return call({ method: 'POST', path: '/locks/renew', body: { targetKey: reqId(args, 'targetKey'), fencingToken: args.fencingToken, ttlSeconds: args.ttlSeconds } })
+        case 'release_lock': return call({ method: 'POST', path: '/locks/release', body: { targetKey: reqId(args, 'targetKey'), fencingToken: args.fencingToken } })
         case 'list_blocked': return call({ method: 'GET', path: '/blocklist' })
         case 'add_blocked': return call({ method: 'POST', path: '/blocklist', body: { values: args.values, digests: args.digests, digest: args.digest, reason: args.reason, sticky: args.sticky } })
         case 'remove_blocked': return call({ method: 'DELETE', path: `/blocklist/${enc(reqId(args))}` })
@@ -464,8 +462,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'homou_admin',
-    description: 'Inspect health, account, today brief, reports, dashboards, trash, backups, personal API tokens, team, and inbound hooks.',
-    inputSchema: opSchema(['health', 'account', 'today', 'overview', 'connections', 'list_dashboards', 'run_dashboard', 'list_trash', 'restore_trash', 'list_backups', 'create_backup', 'list_tokens', 'create_token', 'revoke_token', 'list_team', 'trigger_hook'], {
+    description: 'Inspect health, account, today brief, reports, dashboards, trash, backups, personal API tokens, and team.',
+    inputSchema: opSchema(['health', 'account', 'today', 'overview', 'connections', 'list_dashboards', 'run_dashboard', 'list_trash', 'restore_trash', 'list_backups', 'list_tokens', 'list_team'], {
       id: { type: 'string' },
       ids: { type: 'array', items: { type: 'string' } },
       range: { type: 'string' },
@@ -483,12 +481,8 @@ export const MCP_TOOLS: McpToolDef[] = [
         case 'list_trash': return call({ method: 'GET', path: '/trash' })
         case 'restore_trash': return call({ method: 'POST', path: '/trash/back', body: { ids: Array.isArray(args.ids) ? args.ids : [reqId(args)] } })
         case 'list_backups': return call({ method: 'GET', path: '/backups' })
-        case 'create_backup': return call({ method: 'POST', path: '/backups' })
         case 'list_tokens': return call({ method: 'GET', path: '/tokens' })
-        case 'create_token': return call({ method: 'POST', path: '/tokens', body: obj(args.data) })
-        case 'revoke_token': return call({ method: 'DELETE', path: `/tokens/${enc(reqId(args))}` })
         case 'list_team': return call({ method: 'GET', path: '/team' })
-        case 'trigger_hook': return call({ method: 'POST', path: `/hooks/${enc(reqId(args))}`, body: obj(args.data) })
         default: throw new Error(`Unknown admin op "${String(args.op)}"`)
       }
     },

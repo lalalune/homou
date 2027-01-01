@@ -1,4 +1,4 @@
-import { importTargets, isDayFirst, toRow, type Sheet, type Target } from '@/features/contacts/csv'
+import { importTargets, isDayFirst, toRow, type Sheet, type Target } from '@shared/csv'
 import type { PersonRow } from '@shared/campaigns'
 import { emailStatusOf, saysEmailStatus } from '@shared/leads'
 import { VAR, varKey } from './email-text'

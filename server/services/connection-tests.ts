@@ -7,6 +7,8 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { aboutPart, CONNECTIONS, MY_ACCOUNT, type ConnectionCard, type ConnectionKey, type ConnectionTest, type Fix, type TestKind } from '../../shared/connections.ts'
 import { COMPANIES, COMPANY, type CompanyKey, type ModelId } from '../../shared/models.ts'
+import type { MailboxView } from '../../shared/campaigns.ts'
+import type { MessageView } from '../../shared/types.ts'
 import type { PhoneTexting } from '../../shared/views.ts'
 import { aMonth, nextFreeDay, SIZES, whenFree } from '../../shared/host.ts'
 import { aiSettings, assertReady, callModel, monthStart } from '../ai/client.ts'
@@ -15,19 +17,22 @@ import { hostOf } from '../host/index.ts'
 import { usage } from '../host/usage.ts'
 import { teamAddress } from '../lib/address.ts'
 import { isConnected, modelAt, modeOf, refreshCompany, spentBy, stateOf, stillOn } from '../ai/companies.ts'
-import { db, forgotten, knowledge } from '../db/index.ts'
+import { db, forgotten, knowledge, mailboxes } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, needs, notConnected } from '../lib/errors.ts'
 import { WORKSPACE } from '../lib/paths.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
-import { getSetting, setQuietly } from '../lib/settings.ts'
+import { getAccount, getSetting, setQuietly } from '../lib/settings.ts'
 import { checkCloud, cloudStatus, publicPage } from '../providers/cloud.ts'
 import { askPage, cloudflare, CloudflareError, PageError, visitPage } from '../providers/cloud-setup.ts'
 import { githubStatus, listRepos, readOneFile, whoAmI } from '../providers/github.ts'
 import { accountIds, call, describeProblem, googleApp, GoogleError, inAccount, isSomebodys, mainAccount, state as googleState, teammates, teamUri, urls, usesCalendar } from '../providers/google-auth.ts'
 import { accountHealth } from '../providers/google-sync.ts'
 import { mailbox } from '../providers/google.ts'
+import { mailSender } from '../providers/index.ts'
+import { mailboxState, passesSoon } from '../providers/mailbox-keys.ts'
 import { searchStatus, searchWeb, TRY_SEARCH } from '../providers/perplexity.ts'
+import { ONLY_AT_HOME } from '../providers/smtp-imap.ts'
 import { account as twilioAccount, defaultLine, getState, readyLines, readyState, reason, twilio, TwilioError, type Json, type Line } from '../providers/twilio-api.ts'
 import { whyBlocked } from '../providers/twilio-calls.ts'
 import { checkNumbers, checkTexting, health, inOrder } from '../providers/twilio-setup.ts'
@@ -38,6 +43,7 @@ import { TABLES } from '../sync/tables.ts'
 import { notify } from './activity.ts'
 import { TRY } from './booking.ts'
 import { lineCalls } from './call-list.ts'
+import { checkMailbox, listMailboxes } from './mailboxes.ts'
 import { owners } from './phone-numbers.ts'
 import { assertCarriersTake, noteCarrier, textingOf as textingNow } from './registration.ts'
 import { status as supabaseStatus, syncByHand } from './sync.ts'
@@ -127,7 +133,7 @@ const many = (n: number, one: string) => `${n.toLocaleString('en-US')} ${one}${n
 
 /** The same for every AI company. */
 const everyAi = <T>(make: (company: CompanyKey) => T) => Object.fromEntries(COMPANIES.map(c => [c, make(c)])) as Record<CompanyKey, T>
-const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, phone, cloud, vercel, github, search }
+const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, resend: account => mailServer('resend', account), smtp: account => mailServer('smtp', account), phone, cloud, vercel, github, search }
 
 function ai(company: CompanyKey): Check[] {
   const { name } = COMPANY[company], model = (tier: 'fast' | 'smart') => modelAt(company, tier) as ModelId, timeoutMs = company === 'ollama' ? 300_000 : undefined
@@ -213,6 +219,28 @@ function supabase(): Check[] {
 }
 const supabaseFix = (p: { fix: string | null; url?: string }): Fix | undefined => (p.fix === 'open' ? { label: 'Open Supabase', url: p.url } : p.fix === 'token' ? { label: 'Paste a new token' } : p.fix === 'choose' ? { label: 'Choose which to keep' } : p.fix === 'first' ? { label: 'See what to do' } : undefined)
 
+const testEmail = (toAddress: string | null, says: string): MessageView => ({
+  id: randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject: 'Test from your CRM', body: `This is the test you just started in your CRM. ${says}`, html: null, fromAddress: null, toAddress, cc: null, bcc: null,
+  provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+})
+const ourBoxes = (provider: 'resend' | 'smtp') => { const theirs = teammates(); return db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.provider, provider)).limit(1).get() ? listMailboxes().filter(m => m.provider === provider && !theirs.has(m.id)) : [] }
+const mailFix = ({ id, fix, problem }: MailboxView): Fix => (typeof fix === 'object' && fix ? fix : { label: fix ? 'Update the login' : problem === ONLY_AT_HOME ? 'See what to do' : 'Check the connection', ...(problem !== ONLY_AT_HOME && { mailbox: id }) })
+function mailServer(provider: 'resend' | 'smtp', account?: string): Check[] {
+  const all = ourBoxes(provider), box = all.find(m => m.id === account) ?? all[0], to = getAccount().ownerEmail || box?.email
+  if (!box) throw new AppError('No mailbox is connected here yet')
+  return [
+    { title: 'Signing in', run: async () => {
+      const now = await checkMailbox(box.id)
+      if (now.problem) throw new Stuck(now.problem, mailFix(now))
+      return `Signed in as ${box.email}`
+    } },
+    { title: 'Sending yourself an email', run: async () => {
+      await mailSender(box.id).send(testEmail(to, 'It works.')).catch(err => { throw new Stuck((err as Error).message.replace(/ This email goes out by itself.*$/, '')) })
+      return `Sent to ${to}. Look whether it is in your inbox, and not in spam.`
+    } },
+  ]
+}
+
 /** Every account but those of teammates, which only they look after. */
 const ours = () => { const theirs = teammates(); return accountIds().filter(id => !theirs.has(id)) }
 function google(account = mainAccount()): Check[] {
@@ -224,10 +252,7 @@ function google(account = mainAccount()): Check[] {
     { title: 'Signing in', run: async () => `Signed in as ${(await call<{ emailAddress: string }>(`${urls.gmail}/profile`)).emailAddress}` },
     { title: 'Sending yourself an email', run: async () => {
       // The way every email leaves, except that it belongs to nobody, so it shows up in no conversation and counts nowhere.
-      const sent = await mailbox(account).send({
-        id: randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject: 'Test from your CRM', body: 'This is the test you just started in your CRM. It works.\n\nThe CRM moves this email to the trash by itself.', html: null, fromAddress: null, toAddress: email, cc: null, bcc: null,
-        provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
-      }).catch(err => { throw err instanceof GoogleError ? err : new Stuck((err as Error).message.replace(/ This email goes out by itself.*$/, '')) })
+      const sent = await mailbox(account).send(testEmail(email, 'It works.\n\nThe CRM moves this email to the trash by itself.')).catch(err => { throw err instanceof GoogleError ? err : new Stuck((err as Error).message.replace(/ This email goes out by itself.*$/, '')) })
       mail = { id: sent.providerId.split('/').at(-1)!, messageId: sent.rfcMessageId ?? '' }
       return `Sent from ${email}`
     } },
@@ -470,6 +495,14 @@ export function watchFreeDay() {
   if (problem) notify('Your CRM may stop for today', { body: problem.text, to: owners(), link: '/settings/connections#cloud' })
   changed('host')
 }
+function mailNow(provider: 'resend' | 'smtp'): Now {
+  const boxes = ourBoxes(provider), bad = boxes.filter(m => m.problem), soonOver = (m: MailboxView) => { const { trouble } = mailboxState(m.id); return !!trouble && passesSoon(trouble) }, first = bad.find(m => !soonOver(m)) ?? bad[0], left = bad.length - 1
+  if (!boxes.length) return OFF
+  return {
+    state: 'on', detail: `${boxes[0].email}${boxes.length > 1 ? ` and ${boxes.length - 1} more` : ''}`, accounts: boxes.map(m => ({ id: m.id, name: m.email })),
+    problem: first ? { text: `${first.email} does not work right now. ${first.problem}${left ? ` ${left} more ${left === 1 ? 'needs' : 'need'} you too.` : ''}`, fix: left ? { label: 'See all of them' } : mailFix(first), inside: true, quiet: soonOver(first) } : null,
+  }
+}
 /** What is so right now, from what the CRM knows already. Asks nobody, so it is there at once. */
 const NOW: Record<ConnectionKey, () => Now> = {
   ...everyAi(company => () => aiNow(company)),
@@ -494,6 +527,8 @@ const NOW: Record<ConnectionKey, () => Now> = {
         : moved ? { text: 'Google does not know the new address of your CRM yet. Until you add it there, no other account can be connected.', fix: { label: 'See what to do' }, inside: true, quiet: true } : null,
     }
   },
+  resend: () => mailNow('resend'),
+  smtp: () => mailNow('smtp'),
   phone: () => {
     const s = getState(), lines = inOrder(s), [main] = lines, see: Fix = { label: 'See what to do', url: '/settings/phone' }
     if (!s) return OFF
@@ -536,6 +571,8 @@ const TRIES = (key: ConnectionKey) => ({
   ...everyAi(triesAi),
   supabase: 'Writes a record and a file, reads both back and deletes them. Costs nothing.',
   google: 'Sends yourself an email, adds an event to your calendar and takes both away again. Costs nothing.',
+  resend: 'Signs in and sends you one email. Costs nothing.',
+  smtp: 'Signs in and sends you one email. Costs nothing.',
   phone: 'Looks at your numbers, at what answers your calls and at your balance. Costs nothing and rings nobody.',
   cloud: 'Opens your page, tracks a test open, books a time and cancels it. Costs nothing.',
   vercel: 'Looks whether Vercel still accepts the saved token. Costs nothing.',

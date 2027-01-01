@@ -16,6 +16,7 @@ import { AddFoot, SheetFoot, SheetHead, useAdd } from '@/features/records/sheet'
 import { useSheet } from '@/features/records/sheets'
 import { api, qs } from '@/lib/api'
 import { plural } from '@/lib/format'
+import { useActiveProject } from '@/lib/queries'
 import { CompanyDetails } from './company-details'
 import { CompanySections } from './company-sections'
 import { deleteCompany, useCompany, type CompanyPatch } from './data'
@@ -27,13 +28,13 @@ const EMPTY: CompanyView = { id: '', name: '', website: null, domain: null, phon
 export default function CompanySheet({ id }: { id: string }) {
   const isNew = id === 'new', { tab, close, open, add: start } = useSheet()
   const { data, isError, error } = useCompany(isNew ? null : id)
-  const draft = useDraft<CompanyPatch>('company'), may = useMay(), gone = useGoneWords()('company')
+  const draft = useDraft<CompanyPatch>('company'), { projectId } = useActiveProject(), may = useMay(), gone = useGoneWords()('company')
   useAssignKey(() => (isNew || tab !== 'details' ? null : `company:${id}`))
-  const c = isNew ? { ...EMPTY, ...draft.values, custom: draft.values.custom ?? {} } as CompanyView : data
+  const c = isNew ? { ...EMPTY, projectId, ...draft.values, custom: draft.values.custom ?? {} } as CompanyView : data
   const name = useDeferredValue(isNew ? draft.values.name?.trim() ?? '' : ''), website = isNew ? draft.values.website ?? '' : ''
   const { data: existing = [] } = useQuery({ queryKey: ['companies', 'existing', name, website], queryFn: () => api.get<(CompanyView & { deleted?: true })[]>(`/companies/existing${qs({ name, website })}`), enabled: name.length > 1 || !!website, placeholderData: prev => prev })
   const matches = name.length > 1 || website ? existing : []
-  const add = useAdd<CompanyView>('company', 'companies', draft, () => Object.fromEntries(Object.entries(draft.read()).filter(([k, v]) => k === 'assignedId' || (v !== '' && v != null))), !!draft.values.name?.trim())
+  const add = useAdd<CompanyView>('company', 'companies', draft, () => Object.fromEntries(Object.entries(draft.read()).filter(([k, v]) => k === 'assignedId' || k === 'projectId' || (v !== '' && v != null))), !!draft.values.name?.trim())
   if (isError && !c) return <><SheetHead kind="company" id={id} title="Company" />{wasDeleted(error) ? <WasDeleted id={id} what="company" className="m-auto" /> : <EmptyState icon={Building2} className="m-auto" title={(error as { code?: string }).code === 'not_found' ? gone.title : 'Could not load this company'} description={(error as { code?: string }).code === 'not_found' ? gone.description : error.message}><Button variant="outline" onClick={close}>Close</Button></EmptyState>}</>
   return (
     <>

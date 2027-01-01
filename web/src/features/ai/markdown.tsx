@@ -18,6 +18,14 @@ export const Markdown = memo(function Markdown({ text, onNavigate, writing, clas
   return <div className={cn('space-y-3 leading-relaxed [overflow-wrap:anywhere]', className)}>{blocks(tokens, onNavigate)}</div>
 })
 
+export function spoken(text: string): string[] {
+  const words = (tokens: Token[] = []): string => tokens.map(t => t.type === 'code' || t.type === 'hr' || t.type === 'space' ? ''
+    : t.type === 'list' ? (t as Tokens.List).items.map(item => `${words(item.tokens)}\n`).join('')
+    : t.type === 'table' ? [(t as Tokens.Table).header, ...(t as Tokens.Table).rows].map(row => `${row.map(c => words(c.tokens)).join(', ')}\n`).join('')
+    : `${'tokens' in t && t.tokens ? words(t.tokens) : 'text' in t ? t.text : ''}${/^(heading|paragraph|blockquote)$/.test(t.type) ? '\n' : ''}`).join('')
+  return words(lexer(text, { gfm: true, breaks: true })).split(/\n+|(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean)
+}
+
 /** The end of a text that is still being written, without the raw marks that would flash by. */
 function tidy(text: string) {
   // Inside code everything is meant as it is.

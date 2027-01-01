@@ -1,6 +1,6 @@
 import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { EMAIL_STATUS_LABELS, INTEREST_LABELS, INTERESTS, ONLY_INTERESTED, boxesOf, type AutomationStats, type EmailReport, type EmailStats, type PeopleStats, type PersonView } from '../../shared/campaigns.ts'
+import { EMAIL_STATUS_LABELS, INTEREST_LABELS, INTERESTS, ONLY_INTERESTED, blockedName, boxesOf, type AutomationStats, type EmailReport, type EmailStats, type PeopleStats, type PersonView } from '../../shared/campaigns.ts'
 import { settingsPatchInput } from '../../shared/inputs.ts'
 import { ALL_TIME, isRange, resolveRange } from '../../shared/metrics.ts'
 import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
@@ -15,6 +15,7 @@ import { automationStats } from '../services/automation-stats.ts'
 import { findContact, listContacts } from '../services/contacts.ts'
 import { reportAll } from '../services/email-report.ts'
 import { toPlain } from '../services/email-text.ts'
+import { listForms } from '../services/forms.ts'
 import { listMailboxes } from '../services/mailboxes.ts'
 import { todayIn } from '../services/metrics.ts'
 import { listBlocked } from '../services/never-email.ts'
@@ -109,7 +110,7 @@ const textOf = (html: string, max: number) => { const all = toPlain(html).trim()
 const sameText = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
 /** The steps in words, emails with their texts. Ids of other things say nothing to anyone, and passwords in headers are nobody's business. `words`: how much of every email. */
 export function graphText(graph: WorkflowGraph, { words = 900, off = [], list = false }: { words?: number; off?: string[]; list?: boolean } = {}) {
-  const all = sources(), names = new Map<string, string>([...all.tags, ...all.pipelines, ...all.pipelines.flatMap(p => p.stages), ...all.calendars, ...listSummaries(), ...listAgents(), ...listSmartLists(), ...listAccounts()].map(x => [x.id, x.name])), emails = new Map(emailSteps(graph).map(e => [e.step.id, e.number]))
+  const all = sources(), names = new Map<string, string>([...all.tags, ...all.pipelines, ...all.pipelines.flatMap(p => p.stages), ...all.calendars, ...listForms(), ...listForms().flatMap(f => (f.ends ?? []).map(e => ({ id: e.id, name: e.title }))), ...listSummaries(), ...listAgents(), ...listSmartLists(), ...listAccounts()].map(x => [x.id, x.name])), emails = new Map(emailSteps(graph).map(e => [e.step.id, e.number]))
   const say = (f: ConfigField, v: any): string => (f.input === 'key_values' ? 'set' : f.input === 'duration' ? `${v.amount} ${v.amount === 1 ? String(v.unit).replace(/s$/, '') : v.unit}` : typeof v === 'string' ? inline(names.get(v) ?? f.options?.find(o => o.value === v)?.label ?? v, 400) : Array.isArray(v) ? v.map(x => (typeof x === 'string' ? names.get(x) ?? x : JSON.stringify(x))).join(', ').slice(0, 300) : typeof v === 'object' ? JSON.stringify(v).slice(0, 300) : String(v))
   const settings = (fields: ConfigField[], config: Record<string, any>) => fields.filter(f => visible(f, config) && config[f.key] != null && config[f.key] !== '' && config[f.key] !== false && !['html', 'wordings', 'conditions'].includes(f.input)).map(f => `${f.label}: ${say(f, config[f.key])}`).join('; ')
   const only = (s: WorkflowStep, g: Parameters<typeof filterText>[0]) => filterText(g, 'contact', emailFields(graph, s.id))
@@ -347,7 +348,7 @@ add({
 const MAX = 6000
 const TABS: Record<string, () => { label: string; text: string; ideas?: string[] }> = {
   mailboxes: () => ({ label: 'Mailboxes', ideas: ['Which mailbox gets the most replies?', 'Is anything wrong with my mailboxes?'], text: `Mailboxes that automations send from:\n${lines(listMailboxes().map(m => `${m.email}: ${m.pausedReason ?? (canSendNow(m).why || 'can send now')}. ${m.sentToday} of ${m.limitToday} sent today. Last 30 days: ${m.stats30d.sent} sent, ${m.stats30d.replied} people replied, ${m.stats30d.bounced} bounced.${m.healthNote ? ` ${m.healthNote}` : ''}`), 'None connected yet.')}` }),
-  'never-email': () => { const all = listBlocked(); return { label: 'Never email', text: `The never-email list: ${all.length} addresses and domains that no automation and no agent may write to.\n${lines(all.slice(0, 30).map(b => `${inline(b.value)}, ${{ manual: 'added by the owner', unsubscribed: 'unsubscribed', bounced: 'bounced', competitor_conflict: 'competitor conflict' }[b.reason]}`), 'Empty.')}` } },
+  'never-email': () => { const all = listBlocked(); return { label: 'Never email', text: `The never-email list: ${all.length} addresses and domains that no automation and no agent may write to.\n${lines(all.slice(0, 30).map(b => `${inline(blockedName(b))}, ${{ manual: 'added by the owner', unsubscribed: 'unsubscribed', bounced: 'bounced', competitor_conflict: 'competitor conflict' }[b.reason]}`), 'Empty.')}` } },
   'email-stats': () => ({ label: 'Email stats', ideas: ['Which email campaign gets the most replies?', 'How is this month compared with last month?'], text: `The numbers of all email campaigns, all time: ${emailNumbers(reportAll().totals)}.\n\nOne by one:\n${lines(listSummaries().filter(w => w.campaign && w.people.total).map(line), 'None yet.', 25)}` }),
 }
 describe('/workflows', (_, query) => {

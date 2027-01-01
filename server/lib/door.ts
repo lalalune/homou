@@ -10,9 +10,9 @@ import { assertProved } from '../services/logins.ts'
 import { cookie, fingerprint, sessionWorks } from '../services/sign-in.ts'
 import { verifyToken, type ApiTokenView } from '../services/tokens.ts'
 import { clientIp, isSecure, teamAddress } from './address.ts'
-import { asCrm, runAs } from './bus.ts'
+import { asCrm, NO_START, runAs } from './bus.ts'
 import { WORKSPACE } from './paths.ts'
-import { lacks, may, ruleFor, under } from './rights.ts'
+import { lacks, may, ruleFor, tokenLacks, under } from './rights.ts'
 
 /**
  * The one way in. Who it is, whether they may, and whether they see what they name is decided here, in front of every route, so no service has to think of it.
@@ -46,19 +46,13 @@ function fromSession(c: Context): Known | null {
     return { person, sessionId: id }
   })
 }
-const bearerOf = (c: Context): string | null => {
-  const auth = c.req.header('authorization')?.trim()
-  if (!auth) return null
-  const match = /^Bearer\s+(\S+)$/i.exec(auth)
-  return match ? match[1] : null
-}
+export const bearerOf = (c: Context): string | null => /^Bearer\s+(hm_live_.*)$/i.exec(c.req.header('authorization')?.trim() ?? '')?.[1] ?? null
 function fromApiToken(c: Context): Known | null {
   const raw = bearerOf(c)
   if (!raw) return null
   const verified = verifyToken(raw)
   return verified ? { person: verified.person, sessionId: null, apiToken: verified.token } : null
 }
-export const hasValidAuth = (c: Context): boolean => !!(fromApiToken(c) || fromSession(c))
 
 /** Only towards somebody with a smaller role, so it can never show more than they see anyway. */
 function lookingAs(c: Context, person: Person): Person | null {
@@ -77,24 +71,11 @@ function tokenAllowsScope(token: ApiTokenView, path: string, reads: boolean): bo
   if (token.scopes.includes('*')) return true
   if (reads && token.scopes.includes('read')) return true
   const segment = path.split('/').filter(Boolean)[0] ?? ''
-  return token.scopes.some(s => s === segment || s === `${segment}:${reads ? 'read' : 'write'}` || path.startsWith(`/${s}`))
+  return token.scopes.some(s => s === segment || s === `${segment}:${reads ? 'read' : 'write'}`)
 }
-
-function tokenOutboundBlocked(token: ApiTokenView, method: string, reqPath: string, json: unknown): string | null {
-  if (token.outboundMode !== 'always_ask') return null
-  if (method === 'POST' && reqPath === '/api/tokens') return 'This API token cannot create new API tokens.'
-  if (method === 'POST' && /^\/api\/ai\/approvals\/[^/]+\/approve$/.test(reqPath)) return 'This API token cannot approve requests. Ask a person to approve it.'
-  if (method === 'POST' && reqPath === '/api/contacts/message') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
-  if (method === 'POST' && reqPath === '/api/messages' && (json as { channel?: string } | null)?.channel !== 'comment') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
-  if (method === 'POST' && /^\/api\/messages\/[^/]+\/retry$/.test(reqPath)) return 'This API token must ask before sending. Ask a person to retry this message.'
-  if (method === 'PATCH' && /^\/api\/messages\/[^/]+\/scheduled$/.test(reqPath)) return 'This API token must ask before sending. Ask a person to change scheduled messages.'
-  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/publish$/.test(reqPath)) return 'This API token must ask before starting an automation. Ask a person to turn it on.'
-  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/people$/.test(reqPath)) return 'This API token must ask before adding people to an automation. Ask a person to add them.'
-  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/(test|test-email)$/.test(reqPath)) return 'This API token must ask before running an automation.'
-  if (method === 'POST' && /^\/api\/workflows\/runs\/[^/]+\/retry$/.test(reqPath)) return 'This API token must ask before retrying an automation.'
-  if (method === 'POST' && reqPath === '/api/ai/action') return 'This API token must ask before running AI actions. Stage a draft under /api/ai/approvals instead.'
-  if (method === 'POST' && /^\/api\/ai\/agents\/[^/]+\/(run|missed)$/.test(reqPath)) return 'This API token must ask before running an AI agent.'
-  return null
+const TOKEN_LACKS = {
+  hand: { error: 'No API token can do this. Do it yourself in Homou.', code: 'no_right' },
+  yes: { error: 'This API token has to ask first. Send what it should do to POST /api/ai/approvals, and somebody says yes or no under For review.', code: 'approval_required' },
 }
 
 export const door: MiddlewareHandler = async (c, next) => {
@@ -105,7 +86,6 @@ export const door: MiddlewareHandler = async (c, next) => {
   const rule = ruleFor(c)
   if (!rule) return c.json({ error: 'Not found', code: 'not_found' }, 404)
   if (rule.rights[0] === 'open') return next()
-  if (c.req.method === 'POST' && c.req.path.startsWith('/api/hooks/') && (c.req.header('x-hook-secret') || c.req.header('x-hub-signature-256'))) return next()
   let known: Known | null = rawBearer ? fromApiToken(c) : free ? { person: firstPerson(), sessionId: null } : fromSession(c)
   if (!known && !rawBearer) {
     const token = tokenOf(c), at = token ? await bringSession(token, clientIp(c)) : null
@@ -114,18 +94,15 @@ export const door: MiddlewareHandler = async (c, next) => {
   }
   if (!known) return c.json({ error: 'That API token is not valid or has been revoked', code: 'signed_out' }, 401)
   if (!known.apiToken && needsCode() && !hasCode(known.person.id) && !['GET /api/me', 'POST /api/me/code', 'POST /api/me/prove'].includes(`${c.req.method} ${c.req.path}`)) return c.json({ error: 'Set up your six digits first', code: 'no_code' }, 403)
-  const { person } = known, get = c.req.method === 'GET' || c.req.method === 'HEAD', reads = get || rule.mark === 'look' || rule.mark === 'asks'
-  if (known.apiToken && !tokenAllowsScope(known.apiToken, c.req.path.slice(4), reads)) return c.json({ error: 'This API token does not have permission for this route.', code: 'no_right' }, 403)
+  const { person } = known, get = c.req.method === 'GET' || c.req.method === 'HEAD', looks = get || rule.mark === 'look', reads = looks || rule.mark === 'asks', mcp = rule.path === '/mcp', asks = known.apiToken?.outboundMode === 'always_ask'
+  if (known.apiToken && !mcp && !tokenAllowsScope(known.apiToken, c.req.path.slice(4), looks)) return c.json({ error: 'This API token does not have permission for this route.', code: 'no_right' }, 403)
   // The way back to yourself is always open.
   const as = known.apiToken || c.req.path === '/api/team/look' ? null : lookingAs(c, person), who = as ?? person
-  if (as && (!(get || rule.mark === 'look') || NOT_AS_SOMEBODY.includes(rule.path))) return c.json({ error: `You are looking at it as ${as.name}. Go back to yourself to change something.`, code: 'looking' }, 409)
+  if (as && (!looks || NOT_AS_SOMEBODY.includes(rule.path))) return c.json({ error: `You are looking at it as ${as.name}. Go back to yourself to change something.`, code: 'looking' }, 409)
   if (!may({ ...who, status: 'active' }, rule, way, c)) return c.json({ error: lacking(rule.rights.at(-1)!), code: 'no_right' }, 403)
   // Read the way body() reads it, whatever the request says it is. Hono keeps it for the route.
-  const json: unknown = get || rule.mark === 'raw' ? null : await c.req.json().catch(() => null), missing = lacks(who, rule, c, json)
-  if (known.apiToken) {
-    const blocked = tokenOutboundBlocked(known.apiToken, c.req.method, c.req.path, json)
-    if (blocked) return c.json({ error: blocked, code: 'approval_required' }, 403)
-  }
+  const json: unknown = get || mcp || rule.mark === 'raw' ? null : await c.req.json().catch(() => null), missing = lacks(who, rule, c, json), held = known.apiToken && tokenLacks(asks, rule, c, json)
+  if (held) return c.json(TOKEN_LACKS[held], 403)
   if (missing) return c.json({ error: lacking(missing), code: 'no_right' }, 403)
   // Given to somebody who left, or who never was, it would be out of everybody's sight.
   for (const id of new Set(under('assignedId', json))) if (typeof id === 'string' && ['left', 'leaving', undefined].includes(memberOf(id)?.status)) return c.json({ error: 'This person is not in your team any more. Pick somebody else.', code: 'not_found' }, 404)
@@ -135,7 +112,7 @@ export const door: MiddlewareHandler = async (c, next) => {
   if (rule.mark === 'prove') assertProved(visitor)
   c.set('visitor', visitor)
   // Looking at it as somebody else, "mine" is what is theirs. What only owners get is about the CRM itself and has to add up, so it is read without filters.
-  await runAs({ actor: 'me', by: who.id, eyes, looks: reads && rule.rights[0] !== 'owner', depth: 0 }, next)
+  await runAs({ actor: 'me', by: who.id, eyes, looks: reads && rule.rights[0] !== 'owner', depth: asks ? NO_START : 0, token: known.apiToken ? { id: known.apiToken.id, asks } : undefined }, next)
   if (reads || !isJson(c.res) || !hiddenFrom(idsIn(await c.res.clone().json()), eyes)) return
   // It is done, and they do not see it any more, or it tells of something they never saw. A sentence can hold a name, so not even that goes along.
   const { ok, status } = c.res

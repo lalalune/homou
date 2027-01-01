@@ -397,6 +397,27 @@ describe('answers', () => {
     noteEvent(world.sent.at(-1)!.id, { type: 'unsubscribe' }); await eventsSettled()
     expect([status(c3, q)[0], getContact(q.id).dnd.email]).toEqual(['unsubscribed', true])
   })
+  it('goes on with somebody who wants emails and no calls, whatever stands below their name', async () => {
+    box('a', { gapMin: 1 })
+    const [maya, ann] = [person(), person()], c = await make([step('one', 0)], [maya, ann])
+    await run(at(2027, 6, 7, 10), MIN)
+    await reply(world.sent.find(s => s.contactId === maya.id)!, "Please remove my number, email only. Let's go ahead with the order, let's talk Tuesday.")
+    await reply(world.sent.find(s => s.contactId === ann.id)!, "Yes, sounds great, let's talk Tuesday.\nAnn Test\nAcme Inc.\nDon't want to receive these emails? Unsubscribe here.")
+    for (const p of [maya, ann]) expect([getContact(p.id).dnd, leadOf(c.id, p.id).interest]).toEqual([{}, 'meeting'])
+    expect(db.select().from(blocklist).all()).toEqual([])
+  })
+  it('stops for a minor who answers and leaves the rest to you', async () => {
+    box('a', { gapMin: 1 })
+    const p = person(), c = await make([step('one', 0), step('two', 1)], [p]), c2 = await make([step('x', 0)], [person()], { includeBusy: true })
+    await run(at(2027, 6, 7, 10), MIN)
+    await reply(world.sent.find(s => s.contactId === p.id)!, "Sounds good! I'm 15, is that ok?")
+    expect([getContact(p.id).type, getContact(p.id).dnd]).toEqual(['cold', {}])
+    expect(leadOf(c.id, p.id).interest).toBeNull()
+    await runDays(2, 5 * MIN)
+    expect(world.sent.filter(s => s.contactId === p.id)).toHaveLength(1)
+    expect(db.select().from(blocklist).all()).toEqual([])
+    expect((await store.addPeople(c2.id, { contactIds: [p.id] })).skipped).toEqual([{ reason: 'Still waiting for your answer', count: 1 }])
+  })
   it('does nothing about an automatic reply, unless told to', async () => {
     box('a', { gapMin: 1 })
     for (const stopOnAutoReply of [false, true]) {

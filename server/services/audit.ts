@@ -9,7 +9,7 @@ import { lite, memberOf } from './members.ts'
 export type AuditWhat =
   | 'signed_in' | 'signed_out' | 'wrong_password' | 'wrong_code' | 'joined' | 'password_changed' | 'code_on' | 'code_off' | 'not_me'
   | 'added' | 'link_made' | 'link_ended' | 'changed' | 'paused' | 'resumed' | 'left' | 'back' | 'looked_as'
-  | 'connected' | 'disconnected' | 'moved' | 'exported' | 'deleted' | 'erased' | 'given' | 'settings'
+  | 'token_made' | 'token_ended' | 'connected' | 'disconnected' | 'moved' | 'exported' | 'deleted' | 'erased' | 'given' | 'settings'
 /** `about`: whom or what it was done to. `memberId`: who did it, when nobody is signed in yet. `detail.owners`: only for owners to read. */
 export function note(what: AuditWhat, { memberId = currentActor().by, ...more }: { memberId?: string | null; about?: string | null; detail?: Record<string, unknown>; door?: string; ip?: string | null } = {}) {
   db.insert(audit).values({ at: Date.now(), what, memberId, ...more }).run()

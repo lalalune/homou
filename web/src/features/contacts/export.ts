@@ -1,12 +1,12 @@
 import { format } from 'date-fns'
 import { toast } from 'sonner'
+import { toCsv } from '@shared/csv'
 import type { Me } from '@shared/team'
 import type { ContactView, CustomField } from '@shared/types'
 import type { Consent } from '@shared/widget'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
 import { queryClient } from '@/lib/queries'
-import { toCsv } from './csv'
 
 export async function exportContacts(ids: string[]) {
   try {

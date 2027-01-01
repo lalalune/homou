@@ -2,13 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileUp, ShieldBan, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { Blocked } from '@shared/campaigns'
+import { blockAgain, blockedName, isHashed, type Blocked } from '@shared/campaigns'
+import { decodeCsv, readCsv } from '@shared/csv'
 import { EmptyState } from '@/components/app/page'
 import { SearchInput } from '@/components/app/search-input'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import { decodeCsv, readCsv } from '@/features/contacts/csv'
 import { toBlock } from '@/features/workflows/email-text'
 import { api, showError } from '@/lib/api'
 import { dayLabel, plural } from '@/lib/format'
@@ -34,9 +34,9 @@ export function NeverEmail() {
   }
   const remove = (b: Blocked) => {
     qc.setQueryData<Blocked[]>(KEY, old => old?.filter(x => x.id !== b.id))
-    api.del(`/blocklist/${b.id}`).then(() => toast(`${b.value} can be written to again`, { action: { label: 'Undo', onClick: () => void api.post('/blocklist', { values: [b.value] }).catch(showError) } }), putBack('workflows'))
+    api.del(`/blocklist/${b.id}`).then(() => toast(`${blockedName(b)} can be written to again`, { action: { label: 'Undo', onClick: () => void api.post('/blocklist', blockAgain(b)).catch(showError) } }), putBack('workflows'))
   }
-  const needle = search.trim().toLowerCase(), found = rows?.filter(b => b.value.includes(needle))
+  const needle = search.trim().toLowerCase(), found = rows?.filter(b => blockedName(b).toLowerCase().includes(needle))
   return (
     <div className="grid items-start gap-x-10 gap-y-6 @4xl:grid-cols-[22rem_minmax(0,1fr)]">
       <div className="space-y-6">
@@ -62,9 +62,9 @@ export function NeverEmail() {
               <ul className="divide-y rounded-lg border">
                 {found.slice(0, SHOWN).map(b => (
                   <li key={b.id} className="flex items-center gap-3 py-2 pr-2 pl-3">
-                    <span className="min-w-0 flex-1 truncate">{b.value}{!b.value.includes('@') && <span className="text-muted-foreground">, everyone there</span>}</span>
+                    <span className="min-w-0 flex-1 truncate">{blockedName(b)}{!isHashed(b) && !b.value.includes('@') && <span className="text-muted-foreground">, everyone there</span>}</span>
                     <span className="shrink-0 text-[13px] text-muted-foreground max-sm:hidden">{WHY[b.reason]}, {dayLabel(b.createdAt).replace(/^To|^Ye/, t => t.toLowerCase())}</span>
-                    <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Unblock ${b.value}`} title="Unblock" onClick={() => remove(b)}><X /></Button>
+                    {b.sticky ? <span className="shrink-0 pr-1 text-[13px] text-muted-foreground">Permanent</span> : <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Unblock ${blockedName(b)}`} title="Unblock" onClick={() => remove(b)}><X /></Button>}
                   </li>
                 ))}
               </ul>

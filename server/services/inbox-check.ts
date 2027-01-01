@@ -27,10 +27,11 @@ const save = (id: string, check: InboxCheck) => { db.update(mailboxes).set({ inb
 export async function startInboxCheck(id: string, email: { workflowId: string; stepId: string; wordingId: string }) {
   const m = getMailbox(id), now = Date.now(), { timezone } = getAccount()
   if (!duty.mine()) throw new AppError('Your other computer does the sending. Do this check there.')
-  if (!m.connected || m.fix === 'sign_in') throw new AppError(`Sign in to ${m.email} again first`)
+  if (!m.connected || m.fix === 'sign_in' || m.fix === 'credentials') throw new AppError(`Sign in to ${m.email} again first`)
+  if (m.provider === 'resend') throw new AppError('Resend gives every email another number on its way out, so this check cannot find it.')
   // The ones at other companies say more, because mail inside the same one is hardly ever filtered.
-  const others = listMailboxes().filter(x => x.id !== id && x.connected && !x.problem).sort((a, b) => Number(domainOf(a.email) === domainOf(m.email)) - Number(domainOf(b.email) === domainOf(m.email))).slice(0, MOST)
-  if (!others.length) throw new AppError('Connect another mailbox first. The check sends an email from this one to your others.')
+  const others = listMailboxes().filter(x => x.id !== id && x.provider === 'google' && x.connected && !x.problem).sort((a, b) => Number(domainOf(a.email) === domainOf(m.email)) - Number(domainOf(b.email) === domainOf(m.email))).slice(0, MOST)
+  if (!others.length) throw new AppError('Connect another mailbox at Google first. The check sends an email from this one to your others there, because only Gmail says where it landed.')
   const today = m.inboxCheck && dayOf(m.inboxCheck.at, timezone) === dayOf(now, timezone) ? m.inboxCheck.today : 0
   if (today >= A_DAY) throw new AppError(`${A_DAY} checks a day are enough for one mailbox. Try again tomorrow.`, { status: 429, code: 'enough' })
 

@@ -10,6 +10,7 @@ import { toolLacks } from '../lib/rights.ts'
 import { getSetting } from '../lib/settings.ts'
 import { markSeen, notify } from '../services/activity.ts'
 import { contactsById, getContact } from '../services/contacts.ts'
+import { getActiveLock, sayLocked } from '../services/locks.ts'
 import { mailboxEmails } from '../services/mailboxes.ts'
 import { acting, alone, eyesOf, isHere, nameOf, team } from '../services/members.ts'
 import { ai } from '../lib/ai-hooks.ts'
@@ -39,15 +40,14 @@ export function requestApproval(input: ApprovalInput): Approval {
   return row
 }
 
-export function stageApproval(input: { tool: string; input?: Record<string, unknown>; args?: Record<string, unknown>; summary?: string; title?: string; contactId?: string | null; askedId?: string | null }): ApprovalView {
+export function stageApproval(input: { tool: string; input?: Record<string, unknown>; args?: Record<string, unknown>; contactId?: string | null; askedId?: string | null }): ApprovalView {
   const tool = getTool(input.tool)
   const raw = { ...(input.args ?? input.input ?? {}) }
   if (input.contactId && raw.contactId === undefined && 'contactId' in tool.input.shape) raw.contactId = input.contactId
   const args = parseArgs(tool, raw)
-  const contactId = input.contactId ?? (typeof args.contactId === 'string' ? args.contactId : null)
+  const contactId = typeof args.contactId === 'string' ? args.contactId : null
   if (contactId) getContact(contactId)
-  const title = input.summary?.trim() || input.title?.trim() || tool.title(args)
-  const row = requestApproval({ tool: tool.name, args, title, contactId, askedId: input.askedId ?? null })
+  const row = requestApproval({ tool: tool.name, args, title: tool.title(args), contactId, askedId: input.askedId ?? null })
   return approvalView(row.id)
 }
 const REVIEW = '/review'
@@ -80,12 +80,13 @@ function views(rows: Approval[]): ApprovalView[] {
   const inbound = new Map((people.length ? db.select({ id: conversations.contactId, at: conversations.lastInboundAt }).from(conversations).where(inArray(conversations.contactId, people)).all() : []).map(c => [c.id, c.at ?? 0]))
   const bots = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).all().map(a => [a.id, a.name]))
   const from = askers(rows.filter(a => !a.runId && !a.agentId).map(a => a.id)), solo = alone(), me = acting()
+  const titleNow = (a: Approval) => { if (a.status !== 'pending' || a.runId || a.agentId || from.has(a.id)) return a.title; try { return findTool(a.tool)?.title(a.args) ?? a.title } catch { return a.title } }
   return rows.map(a => {
     const tool = findTool(a.tool), risk = tool?.risk ?? 'write', asker = from.get(a.id)
     // An agent, or a workflow that answers a message, began before it asked. What went out in between was not in its draft either.
     const since = () => (a.runId ? db.select({ at: aiRuns.createdAt }).from(aiRuns).where(eq(aiRuns.id, a.runId)).get()?.at : asker?.trigger.type === 'customer_replied' ? asker.startedAt : null) ?? a.createdAt
     return {
-      ...a, toolLabel: tool?.label ?? a.tool, risk, contactName: names.get(a.contactId ?? '')?.name ?? null, agentName: bots.get(a.agentId ?? '') ?? null,
+      ...a, title: titleNow(a), toolLabel: tool?.label ?? a.tool, risk, contactName: names.get(a.contactId ?? '')?.name ?? null, agentName: bots.get(a.agentId ?? '') ?? null,
       stale: a.status === 'pending' && risk === 'outbound' && (inbound.get(a.contactId ?? '') ?? 0) > a.createdAt,
       sentSince: a.status === 'pending' && risk === 'outbound' && a.contactId ? sentSince(a.contactId, since(), a.runId ?? asker?.runId ?? '') : null,
       may: !me || !toolLacks(me, a.tool, a.args), from: solo || risk !== 'outbound' ? null : goesFrom(a, a.runId && !a.agentId ? db.select({ id: aiRuns.memberId }).from(aiRuns).where(eq(aiRuns.id, a.runId)).get()?.id : null),
@@ -123,6 +124,8 @@ export async function approve(id: string, opts: { always?: boolean } = {}): Prom
   let a = get(id)
   const tool = getTool(a.tool)
   if (a.status === 'pending') assertMay(tool, a.args)
+  const lock = a.status === 'pending' && ['send_sms', 'send_email'].includes(a.tool) ? getActiveLock(String(a.args.contactId)) : null
+  if (lock) throw new AppError(`This contact is ${sayLocked(lock)}. The draft stays here, so you can say yes after that or once they are unlocked.`, { status: 409, code: 'lease_held' })
   // The time it was planned for went by while it waited, so a yes means now.
   if (a.status === 'pending' && a.args.scheduledAt && toMs(String(a.args.scheduledAt)) < Date.now()) { editApproval(id, { scheduledAt: undefined }); a = get(id) }
   if (opts.always) {

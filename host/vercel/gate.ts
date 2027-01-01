@@ -1,9 +1,11 @@
 import dns from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
+import { leaving } from '../../server/providers/smtp-imap-transport.ts'
 
 /** Whatever leaves this program waits for `before`. Only looking something up does not. Has to run before the CRM is loaded. */
 export function gate(before: () => Promise<void>) {
+  leaving.before = before
   const looks = (method: string | undefined) => ['GET', 'HEAD', undefined].includes(method?.toUpperCase()), real = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     if (!looks(init?.method ?? (input instanceof Request ? input.method : undefined))) await before()

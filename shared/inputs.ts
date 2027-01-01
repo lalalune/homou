@@ -75,9 +75,9 @@ export const taskInput = z.object({
 /** Several at once, each with its own values, so Undo can put every one of them back. */
 export const taskChanges = z.object({ changes: z.array(taskInput.extend({ id })).min(1).max(5000) })
 const many = <T extends z.ZodType>(own: T) => z.object({ ids: z.array(id).max(100_000), values: z.record(short, z.unknown()), changes: z.array(own).max(100_000), undo: z.string().max(5_000_000), automations: z.boolean() }).partial()
-export const manyContacts = many(contactInput.pick({ companyId: true, jobTitle: true, type: true, source: true, website: true, address1: true, city: true, state: true, postalCode: true, country: true, timezone: true, dateOfBirth: true, custom: true }).extend({ id }))
-export const manyCompanies = many(companyInput.pick({ website: true, industry: true, city: true, state: true, custom: true }).extend({ id }))
-export const manyOpportunities = many(opportunityInput.pick({ stageId: true, position: true, status: true, lostReason: true, valueCents: true, source: true, expectedCloseAt: true, custom: true }).extend({ id, dates: short.optional() }))
+export const manyContacts = many(contactInput.pick({ companyId: true, projectId: true, segmentId: true, jobTitle: true, type: true, source: true, website: true, address1: true, city: true, state: true, postalCode: true, country: true, timezone: true, dateOfBirth: true, custom: true }).extend({ id }))
+export const manyCompanies = many(companyInput.pick({ projectId: true, segmentId: true, website: true, industry: true, city: true, state: true, custom: true }).extend({ id }))
+export const manyOpportunities = many(opportunityInput.pick({ projectId: true, segmentId: true, stageId: true, position: true, status: true, lostReason: true, valueCents: true, source: true, expectedCloseAt: true, custom: true }).extend({ id, dates: short.optional() }))
 /** Whom it names with @. They hear of it, if they see what it is about. */
 const mentionIds = z.array(id).max(20)
 export const noteInput = z.object({ body: text, pinned: z.boolean(), mentionIds, contactId: maybeId, companyId: maybeId, opportunityId: maybeId }).partial()
@@ -87,7 +87,7 @@ export const fileInput = z.object({ name: short.min(1), folder: maybe, contactId
 export const sendInput = z.object({
   id: z.uuid().optional(), contactId: id, channel: z.enum(['sms', 'email', 'comment']), body: text, subject: short.optional(), html: z.string().max(500_000).optional(), to: short.optional(), cc: short.optional(), bcc: short.optional(),
   threadId: short.optional(), fileIds: z.array(id).max(20).optional(), scheduledAt: ms.optional(), mailboxId: id.optional(), fromNumbers: z.array(short).max(100).optional(),
-  mentionIds: mentionIds.optional(), ownerId: id.optional(),
+  mentionIds: mentionIds.optional(),
   /** The newest message that was on screen. When a teammate wrote since, the answer is 409 `answered`, unless `again` says to send it anyway. */
   seenId: id.nullish(), again: z.boolean().optional(),
 })
@@ -234,22 +234,18 @@ export const approvalStageInput = z.object({
   tool: z.string().trim().min(1).max(80),
   input: z.record(z.string(), z.unknown()).optional(),
   args: z.record(z.string(), z.unknown()).optional(),
-  summary: short.optional(),
-  title: short.optional(),
   contactId: maybeId,
   askedId: maybeId,
 }).refine(v => v.input !== undefined || v.args !== undefined, 'Provide input for the action')
 
 export const lockAcquireInput = z.object({
   targetKey: z.string().trim().min(1).max(200),
-  ownerId: z.string().trim().min(1).max(120).optional(),
   ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
   ttlSeconds: z.number().int().min(1).max(86_400).optional(),
 })
 
 export const lockRenewInput = z.object({
   targetKey: z.string().trim().min(1).max(200),
-  ownerId: z.string().trim().min(1).max(120).optional(),
   fencingToken: z.number().int().min(1).optional(),
   ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
   ttlSeconds: z.number().int().min(1).max(86_400).optional(),
@@ -257,7 +253,6 @@ export const lockRenewInput = z.object({
 
 export const lockReleaseInput = z.object({
   targetKey: z.string().trim().min(1).max(200),
-  ownerId: z.string().trim().min(1).max(120).optional(),
   fencingToken: z.number().int().min(1).optional(),
 })
 
@@ -281,10 +276,15 @@ export const segmentInput = z.object({
   demandScore: z.number().int().min(0).max(100).nullish(),
   aeoScore: z.number().int().min(0).max(100).nullish(),
   notes: text.nullish(),
-  deletedAt: ms.nullish(),
 }).partial()
 
 export const segmentStatusInput = z.object({
   status: z.enum(['active', 'testing', 'paused', 'ignored']),
   ignoredReason: maybe,
 })
+const mailServer = z.object({ host: z.string().trim().toLowerCase().max(255).regex(/^[a-z0-9.:-]+$/, 'Write only the name of the server, such as smtp.example.com'), port: between(1, 65_535, 'A port is a number from 1 to 65535', 'A port is a number from 1 to 65535'), secure: z.boolean(), user: z.string().trim().min(1, 'Type the username').max(320) })
+export const mailboxLoginInput = z.object({
+  apiKey: z.string().trim().max(500), webhookSecret: z.union([z.literal(''), z.string().trim().min(16, 'A signing secret has at least 16 characters').max(500)]),
+  smtp: mailServer, smtpPass: z.string().max(500), imap: mailServer.extend({ mailbox: z.string().trim().min(1).max(200).default('INBOX') }).nullable(), imapPass: z.string().max(500),
+}).partial()
+export const connectMailboxInput = mailboxLoginInput.extend({ provider: z.enum(['resend', 'smtp']), email: z.string().trim().toLowerCase().max(320).pipe(z.email('That is not an email address')), name: z.string().trim().max(200).optional() })

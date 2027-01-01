@@ -1,47 +1,50 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, ne, or, sql } from 'drizzle-orm'
 import type { ContactView, FileRow, Message } from '../../shared/types.ts'
-import { calls, contacts, conversationMarks, conversations, db, emailSends, messages, withDeleted } from '../db/index.ts'
+import { calls, contacts, conversationMarks, conversations, db, emailSends, mailboxes, messages, withDeleted } from '../db/index.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { notify } from '../services/activity.ts'
+import { DEAD, findAppointment } from '../services/calendars.ts'
 import { findByAddress, findContact, getContact } from '../services/contacts.ts'
 import { readBy, readerOf, unreadFor } from '../services/conversations.ts'
 import { noteEvent, noteSent } from '../services/email-log.ts'
 import { deleteFile, saveFile } from '../services/files.ts'
 import { mailRules } from '../services/mailboxes.ts'
 import { alone, team } from '../services/members.ts'
-import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, retryMessage, tellAlso, toWriter } from '../services/messages.ts'
+import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, retryMessage, stoppedByLock, tellAlso, toWriter } from '../services/messages.ts'
 import { blockedAs } from '../services/never-email.ts'
 import { forgetLeftOut, isWarmupCode, isWelcome, learnCodes, leaveOut, saidPerson, staysOut, warmupTalk, wronglyHeld } from '../services/strangers.ts'
 import { bringBack } from '../services/trash.ts'
-import { findWorkflow, getRun } from '../workflows/runs.ts'
+import { findWorkflow, getRun, varsOf } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
-import { inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
-import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
+import { inMailbox, mailboxRow } from './email-compose.ts'
+import { goesLater, inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
+import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, withoutQuote, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
 const DAY = 86_400_000
 const HISTORY_DAYS = 90
-const MAX_ATTACHMENT = 20 * 1024 * 1024
-const MAX_INLINE_IMAGE = 500 * 1024
+export const MAX_ATTACHMENT = 20 * 1024 * 1024
+export const MAX_INLINE_IMAGE = 500 * 1024
 /** How long an email waits for Google to come back before it is too late to send by itself. */
 const MAX_WAIT = 3 * DAY
 const SKIP = ['DRAFT', 'TRASH', 'CHAT']
 
 /** Google hands most text over as UTF-8 whatever the header says, so the header only counts when that does not fit. */
-function decodeText(bytes: Buffer, charset = 'utf-8') {
+export function decodeText(bytes: Buffer, charset = 'utf-8') {
   if (!/^iso-2022/i.test(charset)) try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { /* not UTF-8 */ }
   try { return new TextDecoder(charset).decode(bytes) } catch { return new TextDecoder().decode(bytes) }
 }
-const idsIn = (value: string | undefined) => value?.match(/<[^<>]+>/g) ?? []
+export const idsIn = (value: string | undefined) => value?.match(/<[^<>]+>/g) ?? []
 /** Every address of every connected account. Mail between them is a note to yourself, or a tool warming mailboxes up. */
-const isMine = (address: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => inbox(own) === inbox(address))) || isTeammate(address)
+const ourAddresses = () => [...accountIds().flatMap(id => inAccount(id, state).ownAddresses), ...db.select({ email: mailboxes.email }).from(mailboxes).all().map(m => m.email)]
+export const isMine = (address: string) => ourAddresses().some(own => inbox(own) === inbox(address)) || isTeammate(address)
 /** A teammate who writes to the team's mailbox from an address of their own is nobody new. One who is a contact as well comes in like any other. */
 const isTeammate = (address: string) => !alone() && team().some(p => p.status !== 'left' && p.email && inbox(p.email) === inbox(address)) && !findPerson(address)
 /** The domain of a connected account, so mail through a list there was written to the business itself. */
-const isOurDomain = (domain: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => domainOf(own) === domain && !isFreeMail(own)))
+export const isOurDomain = (domain: string) => ourAddresses().some(own => domainOf(own) === domain && !isFreeMail(own))
 /** Someone who is here already. */
-function findPerson(address: string): ContactView | null {
+export function findPerson(address: string): ContactView | null {
   const known = findByAddress({ email: address })
   if (known || !/@(gmail|googlemail)\.com$/.test(address)) return known
   const at = sql`instr(${contacts.email}, '@')`
@@ -49,7 +52,7 @@ function findPerson(address: string): ContactView | null {
 }
 const byGmailId = (id: string) => and(eq(messages.provider, 'gmail'), eq(messages.providerId, refOf(id)))
 const isStored = (id: string) => withDeleted(() => db.select({ id: messages.id }).from(messages).where(byGmailId(id)).get()) != null
-const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), eq(messages.provider, 'gmail'))
+export const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), ne(messages.provider, 'practice'))
 
 async function bytesOf(mailId: string, part: Part) {
   const data = part.body?.data ?? (part.body?.attachmentId ? (await call<{ data: string }>(`${urls.gmail}/messages/${mailId}/attachments/${part.body.attachmentId}`)).data : '')
@@ -57,14 +60,7 @@ async function bytesOf(mailId: string, part: Part) {
 }
 const textOf = async (mailId: string, part: Part) => decodeText(await bytesOf(mailId, part), /charset="?([^";]+)/i.exec(header(part, 'Content-Type') ?? '')?.[1])
 
-/** Drops the copy of earlier emails that mail apps put under a reply. */
-function withoutQuote(text: string) {
-  const at = text.search(/^(On .{5,200}?\s?wrote:|-{2,}\s?Original Message\s?-{2,}|_{20,}\r?\nFrom:|From: [^\n]+\nSent: [^\n]+)\s*$/ms)
-  const kept = at > 0 ? text.slice(0, at).trim() : ''
-  return kept || text.trim()
-}
-
-const isFile = (p: Part) => !!p.filename || !p.mimeType.startsWith('text/')
+export const isFile = (p: Part) => !!p.filename || !p.mimeType.startsWith('text/')
 async function readText(mail: Mail) {
   const all = pieces(mail.payload), plain = all.find(p => p.mimeType === 'text/plain' && !isFile(p)), rich = all.find(p => p.mimeType === 'text/html' && !isFile(p))
   const html = rich && await textOf(mail.id, rich)
@@ -93,20 +89,20 @@ const answers = (mail: Mail) => [...new Set([...idsIn(header(mail.payload, 'In-R
  * on the indexes for threads and message ids, instead of reading through everything from Gmail. `after` only looks at what was stored since.
  */
 const related = (messageIds: string[], threadId: string, after = 0) => withDeleted(() => db.select().from(messages).where(and(
-  sql`+${messages.provider} = 'gmail'`, after ? sql`${messages}.rowid > ${after}` : undefined, or(eq(messages.threadId, threadId), messageIds.length ? inArray(messages.rfcMessageId, messageIds) : undefined),
+  sql`+${messages.channel} = 'email'`, sql`+${messages.provider} <> 'practice'`, after ? sql`${messages}.rowid > ${after}` : undefined, or(eq(messages.threadId, threadId), messageIds.length ? inArray(messages.rfcMessageId, messageIds) : undefined),
 )).orderBy(desc(messages.createdAt)).all())
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 
 /** What the other side said, whether another try could work, in the order they are looked for. */
-const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
+export const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
   [/\b5\.1\.[0136]\b|does ?n.t exist|does not exist|address not found|no such (user|recipient|mailbox)|user unknown|unknown (user|recipient)|invalid (recipient|mailbox)|couldn.t be found|recipient (address )?rejected: (access|user|undeliverable)/i, 'That email address does not exist.', true],
   [/\b5\.(1\.2|4\.4)\b|domain (name )?(not found|does ?n.t exist)|host (or domain name )?not found|no mx/i, 'Nothing takes email at that domain.', true],
   [/\b[45]\.2\.2\b|mailbox (is )?full|over ?quota|quota exceeded|out of storage/i, 'Their mailbox is full.', false],
   [/\b5\.7\.|blocked|spam|policy|refused|rejected/i, 'Their mail server refused it.', false],
   [/\b4\.\d+\.\d+/, 'Their mail server did not take it.', false],
 ]
-const DAEMON = /^(mailer-daemon|postmaster)@/
-const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
+export const DAEMON = /^(mailer-daemon|postmaster)@/
+export const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
 /** Handles "delivery failed" notices, also ones that come hours later or from another mail server. Returns false when this is an ordinary email. */
 async function handleBounce(mail: Mail, history: boolean) {
   const { payload } = mail, at = Number(mail.internalDate), told = people(payload, 'X-Failed-Recipients')
@@ -146,7 +142,7 @@ function handleUnsubscribe(mail: Mail) {
 }
 
 /** Who wrote it. A group address of the business passes on what people write to it under its own name. */
-function writerOf(payload: Part): Person | undefined {
+export function writerOf(payload: Part): Person | undefined {
   const [from] = people(payload, 'From')
   if (!from || !isOurDomain(domainOf(from.address)) || isMine(from.address) || header(payload, 'List-Id') == null) return from
   const real = [...people(payload, 'X-Original-From'), ...people(payload, 'X-Original-Sender'), ...people(payload, 'Reply-To')].find(p => !isOurDomain(domainOf(p.address)))
@@ -242,7 +238,7 @@ async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
   // The same email can reach two of our mailboxes. It stays with the one that wrote to them.
   const twin = (all: Message[]) => {
     const found = rfcMessageId && all.find(m => m.rfcMessageId === rfcMessageId && m.direction === (sent ? 'out' : 'in') && (m.mailboxId ?? MAIN) !== currentAccount())
-    if (found && original && (original.mailboxId ?? MAIN) === currentAccount() && found.mailboxId !== original.mailboxId) db.update(messages).set({ mailboxId: original.mailboxId, providerId: refOf(id), threadId: mail.threadId }).where(eq(messages.id, found.id)).run()
+    if (found && original && (original.mailboxId ?? MAIN) === currentAccount() && found.mailboxId !== original.mailboxId) db.update(messages).set({ provider: 'gmail', mailboxId: original.mailboxId, providerId: refOf(id), threadId: mail.threadId }).where(eq(messages.id, found.id)).run()
     if (found && !sent && !quiet && !automatic) tellAlso(found, currentAccount())
     return !!found
   }
@@ -480,17 +476,24 @@ function tooLate(m: Message): string | null {
   if ((m.source === 'campaign' || w?.settings.stopOnResponse) && db.get<{ n: number }>(sql`select exists (select 1 from messages a where a.contact_id = ${m.contactId} and a.direction = 'in' and a.created_at > ${m.createdAt} and not exists (select 1 from email_events e where e.ref = 'message:' || a.id and e.type = 'auto_reply')) n`).n) return 'They replied before this could go out, so it was held back.'
   if (!m.workflowId) return null
   if (blockedAs(m.toAddress ?? '')) return 'They are on your never-email list now, so it was held back.'
-  return m.runId && (getRun(m.runId)?.status ?? 'removed') === 'removed' ? 'The automation was over for them before this could go out, so it was held back.' : null
+  const run = m.runId ? getRun(m.runId) : undefined
+  if (m.runId && (run?.status ?? 'removed') === 'removed') return 'The automation was over for them before this could go out, so it was held back.'
+  if (!run) return null
+  const { appointmentId, snapshot } = varsOf(run), visit = findAppointment(run.appointmentId ?? appointmentId)
+  if (visit && visit.startAt > m.createdAt && visit.startAt <= Date.now()) return 'The appointment began before this could go out, so it was held back.'
+  return appointmentId && !snapshot && run.trigger.type !== 'appointment_status' && (!visit || DEAD.includes(visit.status)) ? 'The appointment was cancelled before this could go out, so it was held back.' : null
 }
-/** Sends the emails that were held back while Google could not be reached. */
-export async function sendWaiting() {
-  const held = db.select().from(messages).where(and(eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), inThisMailbox(), eq(messages.status, 'failed'), inArray(messages.error, Object.values(WAITING)))).orderBy(asc(messages.createdAt)).all()
+const isHeld = () => and(eq(messages.channel, 'email'), eq(messages.status, 'failed'), or(...Object.values(WAITING).map(why => sql`instr(${messages.error}, ${why}) > 0`)))
+export const boxesThatWait = () => db.selectDistinct({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages).where(isHeld()).all().map(m => m.id)
+export async function sendWaiting(mailboxId = currentAccount()) {
+  const held = db.select().from(messages).where(and(isHeld(), inMailbox(mailboxId))).orderBy(asc(messages.createdAt)).all(), provider = mailboxRow(mailboxId)?.provider ?? 'google', service = provider === 'google' ? 'gmail' : provider
   for (const m of held) {
-    const why = tooLate(m), w = m.workflowId ? findWorkflow(m.workflowId) : undefined
+    const why = m.rfcMessageId && m.provider !== service ? 'This may have gone out before its mailbox moved. Look whether it arrived before you send it again.' : tooLate(m), w = m.workflowId ? findWorkflow(m.workflowId) : undefined
     if (why) db.update(messages).set({ error: why }).where(eq(messages.id, m.id)).run()
     // It goes on waiting while its automation is paused or keeps to hours that are not now.
     else if (w && (w.status === 'paused' || nextOpening(Date.now(), w.settings.window) > Date.now())) continue
-    else await runAs(asWriter(m), () => retryMessage(m.id))
+    else if (stoppedByLock(m)) continue
+    else if (goesLater((await runAs(asWriter(m), () => retryMessage(m.id))).error)) break
   }
   if (held.length) changed('messages')
 }

@@ -12,6 +12,7 @@ import { chooser, tellNew } from '../services/assign.ts'
 import { pickContacts } from '../services/contact-bulk.ts'
 import { askedBefore, clean, findContact, getContact, insertContact } from '../services/contacts.ts'
 import { getConversation } from '../services/conversations.ts'
+import { lockedContactIds, UNTIL_UNLOCKED } from '../services/locks.ts'
 import { lookUp } from '../services/mail-domains.ts'
 import { listMailboxes } from '../services/mailboxes.ts'
 import { acting, can, isHere, memberOf, noRight } from '../services/members.ts'
@@ -256,7 +257,7 @@ const MOST = 500
 /** People who started and did not get an email yet. Those of a mailbox that is full or paused and those who have to wait until later, such as tomorrow, do not count, so they never hold up the others. */
 function ahead(w: Workflow, now: number) {
   const all = db.all<{ box: string | null; n: number }>(sql`select p.mailbox_id box, count(*) n from workflow_runs r join workflow_people p on p.workflow_id = r.workflow_id and p.run_id = r.id
-    where r.workflow_id = ${w.id} and r.status in ('active', 'waiting') and r.test = 0 and (r.status = 'active' or r.turn_at <= ${now}) and p.paused_at is null and (p.last_email_at is null or p.last_email_at < r.created_at) group by 1`)
+    where r.workflow_id = ${w.id} and r.status in ('active', 'waiting') and r.test = 0 and (r.status = 'active' or r.turn_at <= ${now}) and p.paused_at is null and r.contact_id not in ${lockedContactIds()} and (p.last_email_at is null or p.last_email_at < r.created_at) group by 1`)
   const total = all.reduce((n, g) => n + g.n, 0)
   if (total < AHEAD || w.practice) return total
   const senders = listSenders(w), stuck = (id: string | null) => { const s = id ? senders.get(id) : undefined; return !!id && (!s || !!s.why || !s.left) }
@@ -384,7 +385,7 @@ const skippedBy = db.select({ detail: workflowLogs.detail }).from(workflowLogs).
 const whyNothing = (runId: string) => skippedBy.get({ runId })?.detail?.replace(/^Skipped: (.)/, (_, x: string) => x.toUpperCase()) ?? null
 /** Says where people are, for as many of one automation as are on screen. */
 function teller(w: Workflow) {
-  const graphs = new Map<string, { graph: WorkflowGraph; emails: ReturnType<typeof emailSteps> }>(), senders = once(() => listSenders(w)), s = w.settings.sending
+  const graphs = new Map<string, { graph: WorkflowGraph; emails: ReturnType<typeof emailSteps> }>(), senders = once(() => listSenders(w)), locked = once(() => new Set(db.all<{ id: string }>(sql`select id from contacts where id in ${lockedContactIds()}`).map(c => c.id))), s = w.settings.sending
   const of = (versionId: string) => graphs.get(versionId) ?? graphs.set(versionId, (graph => ({ graph, emails: emailSteps(graph) }))(getVersion(versionId)!.graph)).get(versionId)!
   const groups = new Map<string, boolean>(), full = (g: NonNullable<WorkflowPerson['batch']>) => groups.get(g.id) ?? groups.set(g.id, roomIn(w, g, Date.now()) <= 0).get(g.id)!
   const hours = (at: number | null) => (at && s && !w.practice ? opening(s, Math.max(at, Date.now())) ?? at : at)
@@ -403,6 +404,7 @@ function teller(w: Workflow) {
     if (!GOING.includes(run.status)) return { ...base, where: { replied: 'Replied', bounced: 'Their email bounced', unsubscribed: 'Unsubscribed', done: 'Went through all of it' }[status as string] ?? 'Stopped', note: run.reason && !['They replied', 'They answered'].includes(run.reason) ? run.reason : status === 'done' && !varsOf(run).sentAt ? whyNothing(run.id) : null }
     if (status === 'paused') return { ...at, where: hold, note: p.pausedReason }
     const { state } = varsOf(run), name = step ? stepTitle(step, graph, emails) : 'The end', inLine = run.turnAt != null, away = (p.awayUntil ?? 0) > Date.now()
+    if (inLine && locked().has(p.contactId)) return { ...at, where: `Waiting ${UNTIL_UNLOCKED}` }
     const stuck = inLine && !w.practice && p.mailboxId && box?.why !== null ? `Waits for ${box ? `${box.email}, which ${box.why}` : 'a mailbox that was removed'}` : state?.box ? `Waits for ${state.box}` : null
     const note = stuck ?? (away ? (w.practice ? 'Away for now' : `Away until ${new Date(p.awayUntil! - DAY / 2).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: s?.timezone ?? getAccount().timezone })}`) : state?.note ?? null)
     // They go on as soon as it is there, so the time of the next look means nothing.

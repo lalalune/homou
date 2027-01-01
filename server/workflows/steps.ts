@@ -9,11 +9,11 @@ import { aboutPart } from '../../shared/connections.ts'
 import { lookUp, needOfTag, needText, NEEDS, type NeedKey, type UseKey } from '../../shared/needs.ts'
 import type { Give, SendAs, Speaker, Who } from '../../shared/team.ts'
 import type { AiRun, ConditionGroup, WaitFor, Workflow, WorkflowGraph, WorkflowRun, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
-import { ANY_VALUE, durationMs, emailsAList, resultsOf, stepDef, type Duration, type ExtractField, type FieldValue, type KeyValue } from '../../shared/workflows.ts'
+import { ANY_VALUE, durationMs, emailsAList, isSwitchedOn, resultsOf, stepDef, type Duration, type ExtractField, type FieldValue, type KeyValue } from '../../shared/workflows.ts'
 import { runAgent } from '../ai/agents.ts'
 import { requestApproval } from '../ai/approvals.ts'
 import { aiInTrouble, aiSettings, askJson, askText, assertReady, claudeReady } from '../ai/client.ts'
-import { describeContact } from '../ai/context.ts'
+import { describeContact, lastWords } from '../ai/context.ts'
 import { research } from '../ai/research.ts'
 import { agents, aiRuns, approvals, appointments, calls, conversations, db, files, messages, opportunities, stages, tags, tasks, workflowPeople, workflowRuns } from '../db/index.ts'
 import { changed, emit } from '../lib/bus.ts'
@@ -23,7 +23,7 @@ import { missingTags, render } from '../lib/merge.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { undoWindow } from '../lib/undo.ts'
-import { WAITING } from '../providers/google.ts'
+import { goesLater, WAITING } from '../providers/google.ts'
 import { homeCalendar } from '../providers/google-calendar.ts'
 import { searchStatus } from '../providers/perplexity.ts'
 import { listAccounts } from '../services/accounts.ts'
@@ -37,6 +37,7 @@ import { buildContext, inWords } from '../services/context.ts'
 import { createContact, DELETED_THEM, findByAddress, findContact, setDnd } from '../services/contacts.ts'
 import { ensureConversation, getMessage, updateConversation } from '../services/conversations.ts'
 import { listValues, updateValue } from '../services/fields.ts'
+import { getActiveLock, UNTIL_UNLOCKED } from '../services/locks.ts'
 import { alone, memberOf, nameOf, who as whom } from '../services/members.ts'
 import { sendMessage } from '../services/messages.ts'
 import { isThere } from '../services/needs.ts'
@@ -116,8 +117,8 @@ const DAYS = 3
 export const isSetUp = (waits: string) => getSetting('practice_mode') === true || (waits.startsWith('booking.') ? !!bookingLinks()[waits.slice(8)] : isThere(waits as NeedKey))
 const pageOf = (tag: string) => listCalendars().find(x => x.slug === tag.slice(8))
 /** What it waited for is there, so nothing is left of that. */
-export function resumed(c: Visit): Visit {
-  const { waits, waitsSince, begins, label, ...state } = c.state
+export function resumed(visit: Visit): Visit {
+  const c = visit.state.locked ? { ...visit, state: { ...visit.state, locked: undefined, label: undefined } } : visit, { waits, waitsSince, begins, label, ...state } = c.state
   if (!waits || !isSetUp(waits)) return c
   clearAlert(`waits:${waits}`)
   return { ...c, state }
@@ -172,6 +173,14 @@ export function outOfHours(c: Visit): Outcome | Hold | null {
   if (visit && isOn(visit) && visit.startAt > c.now && visit.startAt <= from) return skip('the appointment starts before messages may go out again')
   return { until: from, what: `until ${sayWhen(from)}, when messages may go out`, state: { ...c.state, aiOff: false, label: undefined, visit: isOn(visit) } }
 }
+export function whileLocked(c: Visit): Outcome | Hold | null {
+  const lock = c.test || !c.run.contactId ? null : getActiveLock(c.run.contactId)
+  if (!lock && !c.state.locked) return null
+  const begins = beginsOf(c)
+  if (begins && begins <= c.now) return skip('the appointment began before it could go out')
+  return lock && { until: begins ? Math.min(lock.expiresAt, begins) : lock.expiresAt, what: UNTIL_UNLOCKED, state: { ...c.state, locked: true, begins, label: `Waiting ${UNTIL_UNLOCKED}` } }
+}
+export const lockedJustNow = (c: Visit): Outcome | Hold => whileLocked(c) ?? { until: c.now, what: UNTIL_UNLOCKED, state: c.state }
 
 /** Whom it asks before it sends. Undefined while you work alone. */
 export const asks = (c: Visit) => personFor(c.w, idsOf(c), c.config.askWho) ?? undefined
@@ -209,7 +218,7 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
   const listed = channel === 'email' && blockedAs(ctx.contact.email)
   if (listed) return skip(`${firstName(c)}: ${BLOCKED[listed].toLowerCase()}`)
   if (aboutNothing(c, config.body, config.subject, config.html)) return skip('the appointment it is about was cancelled')
-  const later = outOfHours(c)
+  const later = whileLocked(visit) ?? outOfHours(c)
   if (later) return later
   const off = channel === 'email' && !c.practice && !c.test && !findContact(run.contactId)?.sample ? switchedOff(run.contactId!, config.mailboxId) : null
   if (off) return heldBy(c, off)
@@ -245,9 +254,9 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
     would: `send this ${words.what}: ${shown}`, output, plays: true, ...(channel === 'email' && { id: messageId(run.id, c.step.id, c.vars.laps), again: true }),
     send: async id => {
       if (!c.practice) assertUnderCap(run.contactId!, firstName(c))
-      const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (err.code === 'not_registered' || notThere(err, through))) return err; throw err })
-      if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : untilSetUp(c, through)
-      if (goesLater(sent.error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
+      const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (['not_registered', 'lease_held'].includes(err.code) || notThere(err, through))) return err; throw err })
+      if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : sent.code === 'lease_held' ? lockedJustNow(c) : untilSetUp(c, through)
+      if (goesLater(sent.error)) return { detail: `${untilItGoes(sent.error)}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
       if (sent.status === 'failed') throw new AppError(sent.error ?? 'It could not be sent')
       return { detail: `Sent ${words.what}${memberId ? ` as ${nameOf(memberId)}` : ''}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}${note}`, output, vars: { sentAt: sent.createdAt } }
     },
@@ -258,9 +267,7 @@ export function attached({ config }: Visit): string[] | undefined {
   if (fileIds && db.select({ id: files.id }).from(files).where(inArray(files.id, fileIds)).all().length < fileIds.length) throw new AppError('A file it attaches was deleted. Pick another one in this step.')
   return fileIds
 }
-/** Held back because Google cannot be reached. That is no failure: trying the step again would send it a second time. */
-export const goesLater = (said: string | null) => Object.values(WAITING).some(why => said?.includes(why))
-export const LATER = 'Waiting for the connection to Google, then this email goes out by itself'
+export const untilItGoes = (said: string | null) => `Waiting for ${said?.includes(WAITING.mailbox) ? 'the mailbox' : 'the connection to Google'}, then this email goes out by itself`
 export const plain = (html: string) => html.replace(/<br\s*\/?>|<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim()
 
 export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hold {
@@ -275,7 +282,7 @@ export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hol
   const later = goesLater(asked.result)
   if (asked.status === 'failed' && !later) throw new AppError(asked.result ?? 'It could not be sent')
   if (asked.result == null) throw new AppError(MAYBE_SENT)
-  return { detail: later ? `${LATER}: ${shown}` : `Sent ${what} after ${alone() ? 'your' : `${nameOf(asked.decidedId ?? asked.askedId)}'s`} yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
+  return { detail: later ? `${untilItGoes(asked.result)}: ${shown}` : `Sent ${what} after ${alone() ? 'your' : `${nameOf(asked.decidedId ?? asked.askedId)}'s`} yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
 }
 export const MAYBE_SENT = 'The CRM closed while this was going out, so it may have been sent. Check before you try again.'
 
@@ -306,8 +313,9 @@ async function ask<T>(c: Visit, call: () => Promise<T>): Promise<{ answer: T } |
 }
 const idsOf = (c: Visit) => ({ contactId: c.run.contactId, opportunityId: c.run.opportunityId, appointmentId: c.run.appointmentId, messageId: c.vars.messageId })
 function aiCall(c: Visit, instructions: string) {
-  const about = c.run.contactId ? describeContact(idsOf(c), { conversation: !!c.config.includeConversation, notes: !!c.config.includeNotes, knowledge: !!c.config.includeKnowledge }) : ''
-  return { kind: 'workflow' as const, model: c.config.model, contactId: c.run.contactId, title: `${getWorkflow(c.run.workflowId).name}: ${stepName(c.step)}`, prompt: [about, instructions].filter(Boolean).join('\n\n') }
+  const about = c.run.contactId ? describeContact(idsOf(c), { conversation: !!c.config.includeConversation, notes: !!c.config.includeNotes }) : ''
+  const knowledge = isSwitchedOn(c.config, 'includeKnowledge') && [c.run.contactId ? lastWords(c.run.contactId) : '', String(c.config.prompt ?? '').replace(/\{\{[^}]*\}\}/g, ' ')]
+  return { kind: 'workflow' as const, model: c.config.model, contactId: c.run.contactId, knowledge, title: `${getWorkflow(c.run.workflowId).name}: ${stepName(c.step)}`, prompt: [about, instructions].filter(Boolean).join('\n\n') }
 }
 
 async function aiWrite(c: Visit): Promise<Plan> {
@@ -346,7 +354,7 @@ async function aiExtract(c: Visit): Promise<Plan> {
     const one = kind === 'number' || kind === 'money' ? z.number() : kind === 'checkbox' ? z.boolean() : options?.length ? z.enum(options as [string, ...string[]]) : z.string()
     return [f.key, (kind === 'multiselect' ? z.array(one) : one).nullable().describe([f.label || def?.label || f.key, f.hint, kind === 'date' && 'as YYYY-MM-DD', 'null if it is not there'].filter(Boolean).join(', '))]
   }))
-  const got = await ask(c, () => askJson({ ...aiCall(c, `Find these details. Use only what is really said, and null for anything that is missing or unclear. Never guess.\n\nText to read:\n${renderPrompt(c.config.input, c.ctx)}`), schema: z.object(shape) }))
+  const got = await ask(c, () => askJson({ ...aiCall(c, `Find these details. Use only what is really said, and null for anything that is missing or unclear. Never guess.\n\nText to read:\n${renderPrompt(c.config.input, c.ctx)}`), knowledge: false, schema: z.object(shape) }))
   if ('hold' in got) return got.hold
   const found = Object.fromEntries(Object.entries(got.answer.data as Record<string, unknown>).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)))
   const save = Object.fromEntries(wanted.filter(f => f.saveTo && f.key in found).map(f => [f.saveTo!, found[f.key]]))
@@ -363,13 +371,14 @@ function agentResult(c: Visit, result: AiRun): Outcome | Hold {
   // It may have written to them, so a reply from here on counts as an answer.
   return { detail: `${name}: ${result.output || 'Done'}`, output: { text: result.output ?? '' }, vars: { sentAt: result.createdAt } }
 }
-async function aiAgent(c: Visit): Promise<Plan> {
+async function aiAgent(visit: Visit): Promise<Plan> {
+  const c = resumed(visit)
   if (c.state.aiRunId) {
     const run = db.select().from(aiRuns).where(eq(aiRuns.id, c.state.aiRunId)).get()
     return run ? agentResult(c, run) : skip('what the agent was doing was removed')
   }
   const agent = db.select({ tools: agents.tools, model: agents.model }).from(agents).where(eq(agents.id, c.config.agentId)).get(), ready = () => assertReady({ background: true, model: agent?.model })
-  const later = agent?.tools.some(t => t.mode === 'auto' && ['send_sms', 'send_email'].includes(t.name)) ? outOfHours(c) : null
+  const writes = (...modes: string[]) => agent?.tools.some(t => modes.includes(t.mode) && ['send_sms', 'send_email'].includes(t.name)), later = (writes('auto', 'ask') ? whileLocked(visit) : null) ?? (writes('auto') ? outOfHours(c) : null)
   if (later) return later
   const go = async () => {
     const got = await ask(c, async () => {
@@ -411,7 +420,7 @@ export function lineUp(run: WorkflowRun) {
 
 const CUT_OFF = 3
 async function aiResearch(c: Visit): Promise<Plan> {
-  const { computer: waited, late, broken, tries = 0 } = c.state, { config } = c, ids: string[] = config.accounts ?? [], goOn = config.goOn !== false, model = config.model ?? 'fast'
+  const { computer: waited, late, broken, tries = 0 } = c.state, { config } = c, ids: string[] = config.accounts ?? [], goOn = isSwitchedOn(config, 'goOn'), model = config.model ?? 'fast'
   const begins = beginsOf(c), state: Visit['state'] = { begins, late, broken }, accounts = listAccounts().filter(a => ids.includes(a.id)), key = searchStatus(), line = `${c.w.id} ${c.step.id} ${model}`, noAi = aiTrouble.get(line)
   const chosen = (trouble?: Trouble) => { if (trouble?.runId !== c.run.id) return c.test; trouble.runId = ''; return true }
   const triesSearch = chosen(searchTrouble), triesAi = chosen(noAi), [you, your] = alone() ? ['you', 'your'] : ['an owner', "the owner's"]
@@ -460,7 +469,7 @@ async function aiResearch(c: Visit): Promise<Plan> {
     try {
       assertReady({ background: true, model })
       saveRun(c.run.id, { vars: { ...c.vars, state: { ...state, tries: tries + 1 } } })
-      const { text } = await research({ title: `${c.w.name}: ${stepName(c.step)}`, contactId: c.run.contactId, ctx: c.ctx, prompt, output, accounts, depth: config.depth, model, wanted: () => !duty.closing && getRun(c.run.id)?.status === 'active', onCost: () => { paid = true } })
+      const { text } = await research({ title: `${c.w.name}: ${stepName(c.step)}`, contactId: c.run.contactId, ctx: c.ctx, prompt, output, accounts, depth: config.depth, model, knowledge: isSwitchedOn(config, 'includeKnowledge'), wanted: () => !duty.closing && getRun(c.run.id)?.status === 'active', onCost: () => { paid = true } })
       searchTrouble.why = ''
       if (key && !searchStatus()?.trouble) clearAlert('search')
       return { detail: `AI found: ${text}`, output: { text } }

@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, CircleCheck, FileSpreadsheet, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { ASSIGNED, contactTargets, decodeCsv, guessTargets, isDayFirst, readCsv, toRow, type Sheet } from '@shared/csv'
 import { byFolder } from '@shared/fields'
 import type { MemberLite } from '@shared/team'
 import type { CustomField, FileRow } from '@shared/types'
@@ -17,9 +18,8 @@ import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
 import { useGoesTo, useMay } from '@/features/records/assign'
 import { at } from '@/lib/place'
-import { useFields, useTags } from '@/lib/queries'
+import { useActiveProject, useFields, useTags } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { ASSIGNED, contactTargets, decodeCsv, guessTargets, isDayFirst, readCsv, toRow, type Sheet } from './csv'
 
 type Result = { added: string[]; updated: string[]; back: string[]; skipped: number; taken: number; problems: { row: number; name: string; reason: string }[] }
 /** Values that do not fit their field, such as "soon" in a date, by the name of the field. */
@@ -33,7 +33,7 @@ export function ImportDialog({ open, onOpenChange, fileId }: { open: boolean; on
   return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="sm:max-w-2xl">{open && <Import fileId={fileId ?? null} onClose={() => onOpenChange(false)} />}</DialogContent></Dialog>
 }
 function Import({ fileId, onClose }: { fileId: string | null; onClose: () => void }) {
-  const { data: fields = [] } = useFields()
+  const { data: fields = [] } = useFields(), { project } = useActiveProject()
   const { team } = useAssignees(), goes = useGoesTo(), may = useMay(), give = may('give'), alone = team.length === 1
   const targets = useMemo(() => contactTargets(fields, give), [fields, give])
   const [meant, setMeant] = useState<Record<string, string | null>>({})
@@ -112,6 +112,7 @@ function Import({ fileId, onClose }: { fileId: string | null; onClose: () => voi
         {goes.field(named < 0 ? 'Assign them to' : 'Assign everybody else to', named < 0 ? n : undefined)}
         <label className="flex items-start gap-2"><Checkbox checked={update} onCheckedChange={v => setUpdate(v === true)} className="mt-0.5" /><span>Update people who are already here<span className="block text-[13px] text-muted-foreground">Matched by email or phone. Blank cells never erase anything.</span></span></label>
         <ImportTags value={tags} onChange={setTags} />
+        {project && <p className="text-[13px] text-muted-foreground">New people go into the project {project.name}, because that is the one you are looking at.</p>}
         <p className="text-[13px] text-muted-foreground">Importing does not start any automations, so nobody gets a text or email.</p>
       </div>
       <DialogFooter className="items-center">

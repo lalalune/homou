@@ -40,6 +40,14 @@ describe('the bar about a connection', () => {
     await now({ claude: GONE, supabase: KEY, phone: { text: 'Twilio cannot be reached right now.', quiet: true } })
     expect([text(), links()]).toEqual([`Claude: ${GONE.text} And 1 more`, [['And 1 more', '/settings/connections'], ['See what to do', '/settings/connections#claude']]])
   })
+  it('opens the login of a mailbox at a mail server right there', async () => {
+    queryClient.setQueryData(['mailboxes', 'list'], [{ id: 'm1', email: 'sam@example.com', provider: 'smtp', config: { smtp: { host: 'smtp.example.com', port: 465, secure: true, user: 'sam@example.com' } } }])
+    await show({ smtp: { text: 'sam@example.com does not work right now.', fix: { label: 'Update the login', mailbox: 'm1' } } })
+    expect([text(), links()]).toEqual(['Other mailboxes: sam@example.com does not work right now.', []])
+    await press(() => [...bar()!.querySelectorAll('button')].find(b => b.textContent === 'Update the login')!.click())
+    expect(document.querySelector('[role=dialog] h2')!.textContent).toBe('sam@example.com')
+    expect(document.querySelector('[role=dialog] input[type=password]')).not.toBeNull()
+  })
   it('says the limit of all AI together once', async () => {
     const limit = { text: 'AI has used the $5 you allow per month.', fix: { label: 'Change the limit', url: '/settings/ai' } }
     await show({ claude: limit, openai: limit }); expect(text()).toBe(limit.text)

@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, lt } from 'drizzle-orm'
 import { apiTokens, db } from '../db/index.ts'
 import { asCrm, changed } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
+import { note } from './audit.ts'
 import { memberOf, type Person } from './members.ts'
 
 export const TOKEN_PREFIX = 'hm_live_'
@@ -53,17 +54,23 @@ export function createToken(userId: string, input: { name: string; scopes?: stri
   const tokenHash = hashApiToken(raw)
   const prefix = raw.slice(0, 14)
   const scopes = input.scopes?.length ? [...new Set(input.scopes)] : ['*']
-  const outboundMode: OutboundMode = input.outboundMode ?? 'always_ask'
+  const outboundMode: OutboundMode = input.outboundMode ?? 'follow_user'
   const row = asCrm(() => db.insert(apiTokens).values({ name, userId, tokenHash, prefix, scopes, outboundMode }).returning().get())
+  note('token_made', { detail: { name } })
   changed('tokens')
   return { ...toView(row), token: raw }
 }
 
 export function revokeToken(userId: string, id: string): void {
   const now = Date.now()
-  const { changes } = asCrm(() => db.update(apiTokens).set({ revokedAt: now }).where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt))).run())
-  if (!changes) throw notFound('API token')
+  const ended = asCrm(() => db.update(apiTokens).set({ revokedAt: now }).where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt))).returning({ name: apiTokens.name }).get())
+  if (!ended) throw notFound('API token')
+  note('token_ended', { detail: { name: ended.name } })
   changed('tokens')
+}
+
+export function endTokens(userId: string, before = Date.now() + 1) {
+  if (db.update(apiTokens).set({ revokedAt: Date.now() }).where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt), lt(apiTokens.createdAt, before))).run().changes) changed('tokens')
 }
 
 export function verifyToken(raw: string): VerifiedApiToken | null {

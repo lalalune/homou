@@ -10,7 +10,7 @@ import { asSeen, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { getAccount } from '../lib/settings.ts'
-import { WAITING } from '../providers/google.ts'
+import { goesLater } from '../providers/google.ts'
 import { notify } from '../services/activity.ts'
 import { bookAppointment, deleteAppointment, freeSlots, getAppointment, getCalendar, listAppointments, listCalendars, peopleIn, updateAppointment } from '../services/calendars.ts'
 import { createCompany, getCompany, listCompanies, updateCompany } from '../services/companies.ts'
@@ -266,7 +266,7 @@ const later = (at: string | undefined) => (at ? ` on ${when(toMs(at))}` : '')
 async function send(input: Parameters<typeof sendMessage>[0]) {
   const m = await sendMessage(input)
   // It goes out by itself later, so calling it a failure would get it sent twice.
-  if (m.status === 'failed' && Object.values(WAITING).includes(m.error ?? '')) return `Not sent yet. ${m.error}`
+  if (m.status === 'failed' && goesLater(m.error)) return `Not sent yet. ${m.error}`
   if (m.status === 'failed') throw new AppError(`It was not sent. ${m.error ?? ''}`.trim())
   return m.status === 'scheduled' ? `Scheduled for ${when(m.scheduledAt)}` : m.simulated ? 'Practice, saved here but not really sent' : 'Sent'
 }

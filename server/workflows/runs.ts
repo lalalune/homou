@@ -47,7 +47,7 @@ export const varsOf = (run: WorkflowRun) => run.vars as Vars
 export const dealOf = (run: WorkflowRun) => (triggerDef(String(run.trigger.type))?.scopes.includes('opportunity') ? run.opportunityId : null)
 export const GOING = ['active', 'waiting'] as const
 /** For services, which the engine needs itself. Filled in by engine.ts and answers.ts. */
-export const engine = { recover: (_which: SQL) => {}, asksToStop: (_text: string) => false }
+export const engine = { recover: (_which: SQL) => {}, asksToStop: (_text: string) => false, stopFor: (_contactId: string, _reason: string) => {} }
 
 /** Looked up at every step of every run, so each of these is only put together once. */
 const workflowBy = db.select().from(workflows).where(eq(workflows.id, sql.placeholder('id'))).prepare(), versionBy = db.select().from(workflowVersions).where(eq(workflowVersions.id, sql.placeholder('id'))).prepare()

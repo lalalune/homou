@@ -18,7 +18,7 @@ import { AddFoot, SheetFoot, SheetHead, useAdd } from '@/features/records/sheet'
 import { useSheet } from '@/features/records/sheets'
 import { api, qs } from '@/lib/api'
 import { phoneText } from '@/lib/format'
-import { useContact, useTags } from '@/lib/queries'
+import { useActiveProject, useContact, useTags } from '@/lib/queries'
 import { ActivityList } from './activity-list'
 import { ContactDetails, ContactHead, ContactTags } from './contact-details'
 import { ContactMenu } from './contact-menu'
@@ -38,14 +38,14 @@ export default function ContactSheet({ id }: { id: string }) {
   const isNew = id === 'new', { tab, setTab, close, open } = useSheet(), { call } = usePhone()
   const { data, isError, error } = useContact(isNew ? null : id)
   const { data: tags = [] } = useTags()
-  const draft = useDraft<ContactPatch>('contact')
+  const draft = useDraft<ContactPatch>('contact'), { projectId } = useActiveProject()
   const [booking, setBooking] = useState(false), may = useMay(), gone = useGoneWords()('contact')
   useAssignKey(() => (isNew || tab !== 'details' ? null : `contact:${id}`))
-  const c = useMemo(() => (isNew ? preview(draft.values, tags) : data), [isNew, draft.values, tags, data])
+  const c = useMemo(() => (isNew ? preview({ projectId, ...draft.values }, tags) : data), [isNew, draft.values, tags, data, projectId])
   const { matches, taken } = useExisting(isNew ? draft.values : {})
   const add = useAdd<ContactView>('contact', 'contacts', draft, () => {
     const { companyName, companyId, ...values } = draft.read()
-    return { ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v != null)), ...(companyId ? { companyId } : companyName ? { companyName } : {}), ...(values.assignedId === null && { assignedId: null }) }
+    return { ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v != null)), ...(companyId ? { companyId } : companyName ? { companyName } : {}), ...(values.assignedId === null && { assignedId: null }), ...(values.projectId === null && { projectId: null }) }
   }, !taken && !!(draft.values.name?.trim() || draft.values.phone?.trim() || draft.values.email?.trim()))
   if (isError && !c) return <><SheetHead kind="contact" id={id} title="Contact" />{wasDeleted(error) ? <WasDeleted id={id} what="contact" className="m-auto" /> : <EmptyState icon={UserRoundX} className="m-auto" title={(error as { code?: string }).code === 'not_found' ? gone.title : 'Could not load this contact'} description={(error as { code?: string }).code === 'not_found' ? gone.description : error.message}><Button variant="outline" onClick={close}>Close</Button></EmptyState>}</>
   const write = (channel: 'sms' | 'email') => { patchDraft(id, { channel }); setTab('messages'); focusComposer(id) }

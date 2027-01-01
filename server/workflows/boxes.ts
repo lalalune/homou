@@ -5,6 +5,7 @@ import { db, workflowPeople, workflowRuns } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getAccount } from '../lib/settings.ts'
+import { REAL_EMAIL } from '../providers/email-compose.ts'
 import { findContact } from '../services/contacts.ts'
 import { listMailboxes, mailboxOf } from '../services/mailboxes.ts'
 import { isHere, memberOf } from '../services/members.ts'
@@ -93,7 +94,7 @@ export function dealTo(w: Workflow, person: WorkflowPerson) {
 }
 /** The mailbox someone last wrote to, or else last heard from. Whoever is new hears from the main one. */
 function knownTo(contactId: string, all: MailboxView[]) {
-  const known = db.all<{ id: string }>(sql`select coalesce(mailbox_id, 'main') id from messages where contact_id = ${contactId} and channel = 'email' and provider = 'gmail' and status <> 'failed' order by direction = 'in' desc, created_at desc limit 50`).find(m => all.some(x => x.id === m.id))
+  const known = db.all<{ id: string }>(sql`select coalesce(mailbox_id, 'main') id from messages where contact_id = ${contactId} and ${REAL_EMAIL} and status <> 'failed' order by direction = 'in' desc, created_at desc limit 50`).find(m => all.some(x => x.id === m.id))
   return known?.id ?? all.find(m => m.main)?.id
 }
 /** With none picked an email goes out from the one they know or the main one, but not while the owner has that one switched off for automations. */

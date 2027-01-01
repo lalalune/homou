@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { asc, desc, eq, sql } from 'drizzle-orm'
-import type { Blocked } from '../../shared/campaigns.ts'
-import { activities, blocklist, db, messages, sqlite } from '../db/index.ts'
+import { HASHED, type Blocked } from '../../shared/campaigns.ts'
+import { activities, blocklist, db, messages } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 
@@ -18,11 +18,12 @@ export const digestOf = (value: string) => createHash('sha256').update(value.tri
 export const namesFor = (email: string) => {
   const clean = email.trim().toLowerCase()
   const parts = domainOf(clean).split('.')
-  return [clean, ...parts.map((_, i) => parts.slice(i).join('.')).filter(d => d.includes('.'))]
+  return [...new Set([email, clean, ...parts.map((_, i) => parts.slice(i).join('.')).filter(d => d.includes('.'))])]
 }
+export const hashOf = (value: string) => HASHED + digestOf(value)
 const askEntry = () => db.select({ reason: blocklist.reason, sticky: blocklist.sticky })
   .from(blocklist)
-  .where(sql`${blocklist.value} in (select value from json_each(${sql.placeholder('names')})) or (${blocklist.digest} is not null and ${blocklist.digest} in (select value from json_each(${sql.placeholder('digests')})))`)
+  .where(sql`${blocklist.value} in (select value from json_each(${sql.placeholder('names')}))`)
   .orderBy(sql`${blocklist.sticky} desc, ${blocklist.reason} = 'unsubscribed' desc`)
   .limit(1)
   .prepare()
@@ -30,13 +31,11 @@ const askEntry = () => db.select({ reason: blocklist.reason, sticky: blocklist.s
 let entryFor: ReturnType<typeof askEntry> | undefined
 export function blockedEntry(address: string): { reason: Blocked['reason']; sticky: boolean } | null {
   const names = namesFor(address)
-  const digests = [...new Set(names.map(digestOf))]
-  const row = (entryFor ??= askEntry()).get({ names: JSON.stringify(names), digests: JSON.stringify(digests) })
+  const row = (entryFor ??= askEntry()).get({ names: JSON.stringify([...names, ...names.map(hashOf)]) })
   return row ? { reason: row.reason, sticky: !!row.sticky } : null
 }
 export const blockedAs = (email: string): Blocked['reason'] | null => blockedEntry(email)?.reason ?? null
 export const isStickyBlocked = (address: string): Blocked['reason'] | null => {
-  if (!sqlite.prepare('select 1 from blocklist where sticky = 1 limit 1').get()) return null
   const hit = blockedEntry(address)
   return hit?.sticky ? hit.reason : null
 }
@@ -70,7 +69,7 @@ export function block(values: string[], reason: Blocked['reason'] = 'manual', op
       }).run()
     }
     for (const digest of hashes) {
-      const value = `sha256:${digest}`
+      const value = HASHED + digest
       db.insert(blocklist).values({ value, reason, digest, sticky }).onConflictDoUpdate({
         target: blocklist.value,
         set: {

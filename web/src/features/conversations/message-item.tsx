@@ -14,12 +14,13 @@ import { Spinner } from '@/components/ui/spinner'
 import { AgentMark } from '@/features/ai/agent-face'
 import { useGo, useNeed } from '@/features/needs/use-need'
 import { kindOf } from '@/features/files/files'
-import { placeOf } from '@/features/mailboxes/data'
+import { mayEdit, placeOf } from '@/features/mailboxes/data'
 import { useWhichNumber } from '@/features/phone/numbers'
 import { usePhone } from '@/features/phone/phone-provider'
 import { OnItsWay, PlayBar, PlayButton, useOnItsWay, useSound, WrittenCall } from '@/features/phone/recording'
 import { ResultMenu } from '@/features/phone/results'
 import { MayLink, useMay, useMine } from '@/features/records/assign'
+import { Solve } from '@/features/settings/connection-card'
 import { api } from '@/lib/api'
 import { dateTime, duration, fileSize, phoneText, timeLabel } from '@/lib/format'
 import { at } from '@/lib/place'
@@ -46,13 +47,13 @@ function Delivery({ message: m }: { message: MessageView }) {
   return <span>{m.simulated ? 'Practice, not sent' : m.status === 'delivered' ? 'Delivered' : 'Sent'}</span>
 }
 function Failure({ message: m }: { message: MessageView }) {
-  const retry = useMutation({ mutationFn: () => api.post(`/messages/${m.id}/retry`) }), go = useGo(), me = useMe(), { data: boxes } = useMailboxes(m.status === 'failed'), box = boxes?.find(b => b.id === (m.mailboxId ?? 'main'))
+  const retry = useMutation({ mutationFn: () => api.post(`/messages/${m.id}/retry`) }), go = useGo(), me = useMe(), { data: boxes } = useMailboxes(m.status === 'failed'), box = boxes?.find(b => b.id === (m.mailboxId ?? 'main')), elsewhere = m.channel === 'email' && ['smtp', 'resend'].includes(box?.provider ?? m.provider ?? '')
   const text = m.error ?? 'Something went wrong', need = useNeed(/registr|registered/i.test(text) ? 'texts_to_us' : m.channel === 'sms' ? 'texts' : 'email')
   if (m.status !== 'failed') return null
   return (
     <div role="alert" className="flex max-w-md items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[13px]">
       <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-      <div className="min-w-0 flex-1"><p><span className="font-medium">Not sent.</span> {text}</p>{/settings|sign in|registr|registered|\b(re)?connect\b/i.test(text) && <button type="button" className="rounded-sm text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => (need.missing ? need.ask() : go(need.key, m.channel === 'email' && /sign in/i.test(text) ? (me && box ? placeOf(me, box) : MY_ACCOUNT) : undefined))}>{need.missing ? need.action : `Open ${need.name}`}</button>}</div>
+      <div className="min-w-0 flex-1"><p><span className="font-medium">Not sent.</span> {text}</p>{elsewhere ? box?.fix && mayEdit(me, box) && <div className="mt-1.5"><Solve fix={typeof box.fix === 'object' ? box.fix : { label: 'Update the login', mailbox: box.id }} /></div> : /settings|sign in|registr|registered|\b(re)?connect\b/i.test(text) && <button type="button" className="rounded-sm text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => (need.missing ? need.ask() : go(need.key, m.channel === 'email' && /sign in/i.test(text) ? (me && box ? placeOf(me, box) : MY_ACCOUNT) : undefined))}>{need.missing ? need.action : `Open ${need.name}`}</button>}</div>
       <Button variant="outline" size="xs" disabled={retry.isPending} onClick={() => retry.mutate()}>{retry.isPending && <Spinner className="size-3" />}Retry</Button>
     </div>
   )
@@ -166,7 +167,7 @@ function EmailCard({ message: m, contact, onToggle }: Props & { onToggle: (opene
         )}
       </article>
       <Failure message={m} />
-      <Meta message={m} icon={Envelope} label="Email" address={my.several && m.provider === 'gmail' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
+      <Meta message={m} icon={Envelope} label="Email" address={my.several && m.provider !== 'practice' && m.provider !== 'widget' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
     </div>
   )
 }

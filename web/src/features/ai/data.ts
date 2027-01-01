@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { AgentTemplate, AgentView, AiRunView, AiStatus, ApprovalView, ToolInfo } from '@shared/ai'
-import type { ModelChoice } from '@shared/models'
+import type { Effort, ModelChoice } from '@shared/models'
 import type { AiStep, ContactView } from '@shared/types'
 import { api, ApiError, offline, qs } from '@/lib/api'
 import { at, FROM_HERE } from '@/lib/place'
@@ -42,7 +42,7 @@ export function usePractice(contact: ContactView | undefined, channel: 'sms' | '
 }
 
 /** What is asked. `context` is the screen it is about, `replaces` the question it takes the place of. */
-export type ChatQuestion = { threadId: string | null; message: string; context?: { path: string }; model?: ModelChoice; fileIds?: string[]; replaces?: string }
+export type ChatQuestion = { threadId: string | null; message: string; context?: { path: string }; model?: ModelChoice; effort?: Effort; rush?: boolean; fileIds?: string[]; replaces?: string }
 type ChatEvents = { onStart: (ids: { runId: string; threadId: string }) => void; onText: (delta: string) => void; onStep: (step: AiStep) => void; /** AI takes the owner to a screen. */ onOpen?: (path: string) => void }
 /** Asks one question and reads the answer as it is written. */
 export async function streamChat(input: ChatQuestion, on: ChatEvents): Promise<AiRunView> {

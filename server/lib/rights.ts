@@ -19,12 +19,16 @@ GET /google/callback open
 GET /google/go open
 GET /events/stream any
 GET /events any
-POST /hooks/:id any raw
+POST /tokens any prove
 * /tokens* any
-* /locks* any
-* /projects* any
-* /segments* any
-* /mcp* any
+GET /locks* any
+* /locks* write
+GET /projects* any
+* /projects* setup
+GET /segments* any
+* /segments* setup
+POST /mcp any look
+GET /mcp any
 * /me* any
 GET /team any
 * /team* admin
@@ -94,6 +98,8 @@ GET /mailboxes/* any
 PATCH /mailboxes/protection admin
 PUT /mailboxes/wanted admin
 PATCH /mailboxes admin
+POST /mailboxes/connect owner prove
+PATCH /mailboxes/:id/credentials own|ours prove
 DELETE /mailboxes/:id* own|ours prove
 * /mailboxes/:id* own|ours
 GET /leads/app home
@@ -115,6 +121,23 @@ GET /knowledge* any
 * /knowledge* setup
 * /widget/consent/* any
 * /widget* setup
+GET /sites* any
+POST /sites/:id/embed any look
+POST /sites/:id/preview any look
+POST /sites/scan setup
+POST /sites/write setup asks
+POST /sites/:id/write setup asks
+POST /sites/:id/upload setup raw
+POST /sites/:id/import setup raw
+* /sites* setup
+GET /domains* any
+POST /domains/buy owner
+* /domains* admin
+DELETE /forms/:id/answers/:answerId delete
+GET /forms/:id/answers.csv export
+GET /forms* any
+POST /forms/write setup asks
+* /forms* setup
 GET /trash delete
 POST /trash/back delete
 POST /trash/erase admin
@@ -237,6 +260,7 @@ export const can = (who: Pick<Person, 'role' | 'rights'>, right: Right) => isAdm
 const ONLY_THEIRS = `select case json_array_length(team, '$.people') when 1 then json_extract(team, '$.people[0].id') end from calendars where id = ?`
 /** Whose it is, for every line that says `own` or `ours`. A calendar for several people is nobody's own, and what was written before there was a team is the first person's. */
 const WHOSE: Record<string, string> = {
+  '/mailboxes/:id/credentials': 'select member_id from mailboxes where id = ?',
   '/mailboxes/:id*': 'select member_id from mailboxes where id = ?', '/phone/lines/:sid': 'select member_id from numbers where number = ?',
   '/phone/greetings/:who': 'with asked(who) as (select ?) select coalesce((select member_id from numbers, asked where number = who), (select id from members, asked where id = who)) from asked',
   '/templates/:id': 'select member_id from templates where id = ?', '/lists/:id': 'select member_id from smart_lists where id = ?',
@@ -246,10 +270,10 @@ const WHOSE: Record<string, string> = {
   '/calendars/google/:id': 'select m.member_id from google_calendars g join mailboxes m on m.id = g.account_id where g.id = ?',
   '/calendars/:id': ONLY_THEIRS, '/calendars/:id/reminders': ONLY_THEIRS,
 }
+const idIn = (c: Context) => { try { return decodeURIComponent(c.req.path.split('/')[routeOf(c)!.path.split('/').findIndex(p => p.startsWith(':'))]) } catch { return '' } }
 /** The id of whom it belongs to. Null: the team. Undefined: there is no such thing. */
 function belongsTo(rule: Rule, c: Context): string | null | undefined {
-  const id = c.req.path.split('/')[routeOf(c)!.path.split('/').findIndex(p => p.startsWith(':'))]
-  try { return sqlite.prepare(WHOSE[rule.path]).pluck().get(decodeURIComponent(id)) as string | null | undefined } catch { return undefined }
+  try { return sqlite.prepare(WHOSE[rule.path]).pluck().get(idIn(c)) as string | null | undefined } catch { return undefined }
 }
 export const owns = (who: Pick<Person, 'id'>, rule: Rule, c: Context): boolean => belongsTo(rule, c) === who.id
 
@@ -269,7 +293,7 @@ const accountOf = (googleCalendar: string) => googleCalendar.split('/')[0]
 /** Whether these Google calendars are their own or the team's. */
 const mayUse = (who: Pick<Person, 'id' | 'role'>, calendars: unknown[]) => isAdmin(who) || calendars.filter(c => typeof c === 'string').every(c => { const whose = sqlite.prepare('select member_id from mailboxes where id = ?').pluck().get(accountOf(c)); return whose === null || whose === who.id })
 /** Their profile, their bell, what a screen remembers for them, and their chats with AI. What such a chat changes goes by its tools. */
-const THEIR_OWN = /^\/(me|prefs|notifications|ai\/threads|ai\/runs)(\/|$)/
+const THEIR_OWN = /^\/(me|prefs|notifications|tokens|ai\/threads|ai\/runs)(\/|$)/
 export const TEAM_PREFS = new Map<string, Right | 'owner'>([['file_folders', 'write'], ['automation_folders', 'automations'], ['contact_folders', 'setup'], ['company_folders', 'setup'], ['opportunity_folders', 'setup'], ['setup_dismissed', 'owner']])
 /** Whether it changes something of the CRM, and not only of whoever does it: having read a conversation or putting it aside, a picture of themselves, a file they show to AI. */
 function changes(method: string, path: string, rule: Rule, c: Context, json: Record<string, any>): boolean {
@@ -321,6 +345,40 @@ export function lacks(who: Person, rule: Rule, c: Context, body: unknown): Right
 /** Signing in again is for whoever it belongs to, and for the team's own ones an admin. */
 const isOwnBox = (who: Pick<Person, 'id' | 'role'>, id: string) => { const whose = sqlite.prepare('select member_id from mailboxes where id = ?').pluck().get(id); return whose === who.id || (whose === null && isAdmin(who)) }
 
+const linesOf = (text: string) => text.trim().split('\n').flatMap(line => { const [method, ...paths] = line.split(' '); return paths.map(path => ({ method, fits: pattern(path) })) })
+const ONLY_BY_HAND = linesOf(`
+GET /phone/token /google/open*
+POST /google/open /phone/dial /phone/buy /phone/lines/:sid/give-back /phone/registration/* /domains/buy /supabase/projects/new
+PATCH /domains/:id
+DELETE /domains/:id
+CHANGE /me* /team* /tokens* /workspaces* /host* /backups*`)
+const WITHOUT_ASKING = linesOf(`
+POST /contacts /contacts/tags /contacts/type /contacts/many /contacts/import
+POST /companies /companies/many /companies/import-csv /opportunities /opportunities/many /tasks /tasks/many /notes
+PATCH /contacts/:id /companies/:id /opportunities/:id /tasks/:id /notes/:id
+POST /projects /segments /segments/:id/status /locks/acquire /locks/renew /locks/release /blocklist
+PATCH /projects/:id /segments/:id
+POST /workflows /messages /ai/approvals
+PATCH /workflows/:id`)
+const NOT_ON = `select 1 from workflows w where id = ? and status = 'draft' and not exists (select 1 from workflow_runs r where r.workflow_id = w.id and r.status in ('active', 'waiting'))`
+function loosens(json: Record<string, any>, id: string): boolean {
+  if (json.dnd === undefined && json.aiMode === undefined) return false
+  const was = sqlite.prepare('select dnd, ai_mode from contacts where id = ?').get(id) as { dnd: string; ai_mode: string } | undefined
+  return !was || (json.dnd !== undefined && Object.entries(JSON.parse(was.dnd) as Record<string, boolean>).some(([way, off]) => off && !json.dnd?.[way])) || (json.aiMode !== undefined && json.aiMode !== 'off' && was.ai_mode === 'off')
+}
+const STILL_ASKS: Record<string, (json: Record<string, any>, id: string) => boolean> = {
+  '/messages': json => json.channel !== 'comment',
+  '/workflows/:id': (_, id) => !sqlite.prepare(NOT_ON).get(id),
+  '/contacts/:id': (json, id) => loosens(json, id),
+  '/contacts/import': json => ['dnd', 'aiMode', 'texts'].some(name => under(name, json).length > 0),
+}
+export function tokenLacks(asks: boolean, rule: Rule, c: Context, body: unknown): 'hand' | 'yes' | null {
+  const method = routeOf(c)!.method, path = routeOf(c)!.path.slice(4), on = (list: typeof ONLY_BY_HAND) => list.some(l => (l.method === method || (l.method === 'CHANGE' && method !== 'GET')) && l.fits.test(path))
+  if (rule.mark === 'prove' || on(ONLY_BY_HAND)) return 'hand'
+  if (!asks || method === 'GET' || rule.mark === 'look') return null
+  return on(WITHOUT_ASKING) && !STILL_ASKS[path]?.((body ?? {}) as Record<string, any>, idIn(c)) ? null : 'yes'
+}
+
 // ---- AI tools ----
 
 /** What somebody needs for each AI tool, by the same words as the routes. `look`: it only reads. A tool that is not here is refused, and a test fails. Ask AI is only ever told about the ones they may use. */
@@ -336,6 +394,9 @@ tag_people message_people add_people_to_workflow add_to_workflow: bulk
 delete_record merge_contacts: delete
 set_custom_value save_tag save_pipeline save_field save_calendar set_days_off delete_setup: setup
 update_business: admin
+list_sites get_site read_site_file get_site_guide site_stats list_forms: any look
+scan_website: setup look
+create_site write_site_page change_site_file add_site_section change_site_look publish_site take_site_offline build_form change_form put_form_online: setup
 get_agents list_workflows get_workflow workflow_stats: automations look
 create_agent change_agent run_agent draft_workflow change_workflow write_emails set_workflow_settings switch_workflow remove_from_workflow label_answer: automations`
 export const TOOL_RIGHTS: Record<string, Right | 'admin' | 'any'> = Object.fromEntries(TOOL_LINES.trim().split('\n').flatMap(line => { const [names, right] = line.split(': '); return names.split(' ').map(n => [n, right.split(' ')[0] as Right]) }))

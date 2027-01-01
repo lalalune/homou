@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { and, count, countDistinct, desc, eq, inArray, lt, sql } from 'drizzle-orm'
+import { and, count, countDistinct, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { boxesOf, DEFAULT_EMAIL, DEFAULT_SENDING, LIST_EMAIL, openTo, sendsAs, type EmailStats } from '../../shared/campaigns.ts'
 import { conditionGroup, settingsPatchInput } from '../../shared/inputs.ts'
@@ -7,7 +7,7 @@ import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, Workflow
 import { FIRST_ID, type Stale } from '../../shared/team.ts'
 import type { WorkflowSummary } from '../../shared/views.ts'
 import { DEFAULT_WORKFLOW_SETTINGS, eachStep, emailsAList, resultsOf, stepDef, triggerDef, visible, type ConfigField, type ExtractField, type FieldValue, type Problem } from '../../shared/workflows.ts'
-import { agents, blocklist, contacts, db, smartLists, turns, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions, withDeleted } from '../db/index.ts'
+import { agents, blocklist, contacts, db, forms, smartLists, turns, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions, withDeleted } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, removeSetting, setSetting } from '../lib/settings.ts'
@@ -19,6 +19,7 @@ import { statsByWorkflow } from '../services/email-report.ts'
 import { getContact, setDnd } from '../services/contacts.ts'
 import { listFields, listValues } from '../services/fields.ts'
 import { listFiles } from '../services/files.ts'
+import { sourceOfTag } from '../services/knowledge.ts'
 import { listSmartLists } from '../services/lists.ts'
 import { forgiveBounces, listMailboxes } from '../services/mailboxes.ts'
 import { acting, isAdmin, nameOf } from '../services/members.ts'
@@ -40,6 +41,7 @@ import { getVersion, getWorkflow, runWithLogs, setWorkflow, stepName } from './r
 import { PERSON_STATUS, REACHED } from './status.ts'
 import { dripKey } from './steps.ts'
 import { keepers } from './team.ts'
+import { KNOWLEDGE_TAG } from './text.ts'
 
 // ---- What the builder may send ----
 
@@ -210,7 +212,7 @@ function newShares(id: string, before: WorkflowGraph | undefined, now: WorkflowG
 /** From practice to real: everyone starts over, and nobody pays for an answer the owner made up. */
 function forgetPractice(w: Workflow) {
   withDeleted(() => { for (const { contactId, outcome, email } of db.select({ contactId: contacts.id, email: contacts.email, outcome: workflowRuns.outcome }).from(workflowPeople).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).innerJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId)).where(and(eq(workflowPeople.workflowId, w.id), inArray(workflowRuns.outcome, ['unsubscribed', 'bounced']))).all()) {
-    db.delete(blocklist).where(and(eq(blocklist.value, email ?? ''), sql`${blocklist.reason} <> 'manual'`, sql`${blocklist.createdAt} >= ${w.launchedAt ?? 0}`)).run()
+    db.delete(blocklist).where(and(eq(blocklist.value, email ?? ''), sql`${blocklist.reason} <> 'manual'`, eq(blocklist.sticky, 0), sql`${blocklist.createdAt} >= ${w.launchedAt ?? 0}`)).run()
     if (outcome === 'bounced') db.update(contacts).set({ emailStatus: null }).where(eq(contacts.id, contactId)).run()
     else setDnd(contactId, { email: false }, 'Emails turned back on. It was only practice')
   } })
@@ -251,9 +253,11 @@ export function deletedThings(g: WorkflowGraph): Problem[] {
   const all = { customFields: listFields(), tags, pipelines }
   const ids = (rows: { id: string }[]) => new Set(rows.map(r => r.id))
   const paths = new Set([...contactFields(all), ...companyFields(all), ...opportunityFields(all)].map(f => f.path))
+  const allForms = db.select({ id: forms.id, content: forms.content, live: forms.live }).from(forms).where(isNull(forms.deletedAt)).all()
   const known: Partial<Record<ConfigField['input'], Set<string>>> = {
     tags: ids(tags), pipeline: ids(pipelines), stage: ids(pipelines.flatMap(p => p.stages)), calendar: ids(listCalendars()), workflow: ids(listWorkflows()), agent: ids(db.select({ id: agents.id }).from(agents).all()),
     smart_list: ids(asCrm(() => listSmartLists('contact'))), files: ids(listFiles()), custom_value: new Set(listValues().map(v => v.key)), date_field: paths, fields: paths, field_values: paths, extract_fields: paths, call_results: ids(listResults().filter(r => !r.gone)), accounts: ids(listAccounts()),
+    form: ids(allForms), form_end: ids(allForms.flatMap(f => [...f.content.ends, ...f.live?.content.ends ?? []])),
   }
   const check = (item: WorkflowTrigger | WorkflowStep, name: string, fields: ConfigField[], at: Pick<Problem, 'stepId' | 'triggerId'>) => {
     for (const f of fields) {
@@ -265,6 +269,7 @@ export function deletedThings(g: WorkflowGraph): Problem[] {
   }
   for (const t of g.triggers) { const def = triggerDef(t.type); if (def) check(t, def.label, def.config, { triggerId: t.id }) }
   eachStep(g.steps, s => { const def = stepDef(s.type); if (def && !s.disabled) check(s, stepName(s), def.config, { stepId: s.id })
+    if (!s.disabled) for (const [, key] of JSON.stringify(s.config).matchAll(KNOWLEDGE_TAG)) if (!def?.ai) out.push({ stepId: s.id, message: `${stepName(s)}: company knowledge can only be used in AI steps` }); else if (!sourceOfTag(key)) out.push({ stepId: s.id, message: `${stepName(s)} uses something from Company knowledge that was removed or turned off` })
     if (def?.branching === 'results' && !s.disabled) for (const b of s.branches ?? []) if (resultsOf(b).some(r => !known.call_results!.has(r))) out.push({ stepId: s.id, message: `${stepName(s)}: "${b.name}" is for a call result that was removed. Pick another one` }) })
   return out
 }

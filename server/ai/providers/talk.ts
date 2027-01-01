@@ -1,10 +1,10 @@
-import type { CompanyKey } from '../../../shared/models.ts'
+import type { CompanyKey, Effort } from '../../../shared/models.ts'
 import type { ModelFile, ModelRequest } from '../models.ts'
 import type { Shape, Tool } from './schema.ts'
 import type { Json } from './wire.ts'
 
 /** US dollars per million tokens. `over`: a prompt longer than this costs `times` as much, all of it. `peak`: twice as much in the busy hours. */
-export type Price = { input: number; output: number; read?: number; write?: number; over?: { tokens: number; input: number; output: number }; peak?: boolean }
+export type Price = { input: number; output: number; read?: number; write?: number; over?: { tokens: number; input: number; output: number }; peak?: boolean; rush?: number }
 /** Everything the CRM has to know about one model to use it. */
 export type Spec = {
   company: CompanyKey
@@ -24,7 +24,7 @@ export type Spec = {
 }
 
 export type Call = { id: string; name: string; /** Undefined when what came was not JSON. */ args: unknown }
-export type Used = { input: number; output: number; cacheRead: number; cacheWrite: number; /** When the company says itself what it cost. */ usd?: number }
+export type Used = { input: number; output: number; cacheRead: number; cacheWrite: number; rushed?: boolean; /** When the company says itself what it cost. */ usd?: number }
 export type Turn = { text: string; calls: Call[]; used: Used; end: 'done' | 'length' | 'refused' }
 export type Part = { text: string } | { image: ModelFile } | { pdf: ModelFile }
 export type Setup = {
@@ -34,6 +34,7 @@ export type Setup = {
   tools: Tool[]
   shape: Shape | null
   effort: ModelRequest['effort'] | null
+  rush: boolean
   send: (path: string, body: Json) => AsyncGenerator<Json>
   onText?: (delta: string) => void
 }
@@ -66,7 +67,9 @@ export const readArgs = (text: unknown): unknown => { if (typeof text !== 'strin
 /** Only some of them have a place to say that something went wrong. */
 export const outcome = (r: { text: string; failed?: boolean }) => (r.failed ? `This did not work: ${r.text}` : r.text) || 'Done'
 /** The closest thing the model knows to thinking little, or more. */
+const CLOSEST: Record<Effort, (string | boolean)[]> = { low: ['low', 'minimal', 'none', false], medium: ['medium', 'high', true], high: ['high', true], xhigh: ['xhigh', 'max', 'high', true] }
 export function effortOf({ model, effort }: Setup): string | boolean | undefined {
   if (!effort || !model.efforts?.length) return undefined
-  return (effort === 'low' ? ['low', 'minimal', 'none', false] : ['medium', 'high', true]).find(e => model.efforts!.includes(e))
+  return CLOSEST[effort].find(e => model.efforts!.includes(e))
 }
+export const roomFor = (effort: Effort | null, usual: number) => (effort === 'high' || effort === 'xhigh' ? 64_000 : usual)

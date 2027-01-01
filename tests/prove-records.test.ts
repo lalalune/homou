@@ -14,7 +14,7 @@ import { createOpportunity } from '../server/services/opportunities.ts'
 import { listTags, tagMany } from '../server/services/tags.ts'
 import { createNote, createTask, listNotes, listTasks } from '../server/services/tasks.ts'
 import { deleteContacts, deleteCompany, deleteOpportunity } from '../server/services/trash.ts'
-import { guessTargets, importTargets, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
+import { guessTargets, importTargets, readCsv, toCsv, toRow } from '../shared/csv.ts'
 import type { CustomField } from '../shared/types.ts'
 
 vi.hoisted(() => { vi.stubGlobal('window', { addEventListener() {} }) })

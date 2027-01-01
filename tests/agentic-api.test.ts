@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { app } from '../server/app.ts'
@@ -20,7 +19,7 @@ const req = (path: string, init: RequestInit = {}, door: 'home' | 'team' = 'home
   const headers = new Headers(init.headers)
   const host = door === 'team' ? 'crm.example.com' : 'localhost:4747'
   headers.set('host', host)
-  if (!headers.has('authorization') && init.method && init.method !== 'GET' && init.method !== 'HEAD' && !path.startsWith('/api/hooks/')) {
+  if (!headers.has('authorization') && init.method && init.method !== 'GET' && init.method !== 'HEAD') {
     headers.set('x-crm', '1')
   }
   return app.request(`${door === 'team' ? 'https' : 'http'}://${host}${path}`, { ...init, headers }, { door })
@@ -35,7 +34,6 @@ const jsonReq = (method: string, path: string, body?: unknown, extraHeaders: Rec
 
 beforeEach(() => {
   setSetting('practice_mode', true)
-  setSetting('inbound_hooks', null)
   setSetting('team_address', null)
   db.delete(contactLocks).run()
   db.delete(blocklist).run()
@@ -148,7 +146,7 @@ describe('personal API tokens and external approval staging', () => {
     expect(stageRes.status).toBe(201)
     const staged = await stageRes.json() as { id: string; status: string; title: string; contactId: string }
     expect(staged.status).toBe('pending')
-    expect(staged.title).toBe('Send intro email to Taylor')
+    expect(staged.title).toBe('Email Taylor Prospect, "Quick question": Hello from external agent')
     expect(staged.contactId).toBe(contact.id)
 
     const selfApproveRes = await jsonReq('POST', `/api/ai/approvals/${staged.id}/approve`, {}, { authorization: `Bearer ${agentToken.token}` }, 'team')
@@ -161,7 +159,7 @@ describe('personal API tokens and external approval staging', () => {
 
     const mintTokenRes = await jsonReq('POST', '/api/tokens', { name: 'Bypass Token', outboundMode: 'follow_user' }, { authorization: `Bearer ${agentToken.token}` }, 'team')
     expect(mintTokenRes.status).toBe(403)
-    expect((await mintTokenRes.json() as { code: string }).code).toBe('approval_required')
+    expect((await mintTokenRes.json() as { code: string }).code).toBe('no_right')
 
     const wf = createWorkflow({ name: 'Outbound Test', graph: { triggers: [], steps: [] } })
     const addPeopleRes = await jsonReq('POST', `/api/workflows/${wf.id}/people`, { contactIds: [contact.id] }, { authorization: `Bearer ${agentToken.token}` }, 'team')
@@ -230,23 +228,26 @@ describe('personal API tokens and external approval staging', () => {
 })
 
 describe('contact claim leases and sticky SHA-256 never-email enforcement', () => {
-  it('enforces atomic locks with monotonic fencing tokens and blocks sendMessage for other owners', async () => {
+  it('enforces atomic locks with monotonic fencing tokens and blocks sends with another token', async () => {
     const contact = createContact({ firstName: 'Jordan', lastName: 'Lee', email: 'jordan@example.com' })
     const key = `contact:${contact.id}`
+    const [alpha, beta] = ['Alpha', 'Beta'].map(name => createToken(FIRST_ID, { name, outboundMode: 'follow_user' })).map(t => ({ authorization: `Bearer ${t.token}` }))
 
-    const acq1 = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ownerId: 'agent-alpha', ttlSeconds: 120 })
+    const acq1 = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ttlSeconds: 120 }, alpha)
     expect(acq1.status).toBe(200)
     const lock1 = await acq1.json() as { targetKey: string; ownerId: string; fencingToken: number; expiresAt: number }
-    expect(lock1.ownerId).toBe('agent-alpha')
+    expect(lock1.ownerId).toBe(FIRST_ID)
     expect(lock1.fencingToken).toBe(1)
 
-    const conflict = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ownerId: 'agent-beta', ttlSeconds: 120 })
+    const conflict = await jsonReq('POST', '/api/locks/acquire', { targetKey: key, ttlSeconds: 120 }, beta)
     expect(conflict.status).toBe(409)
     expect((await conflict.json() as { code: string }).code).toBe('lease_held')
 
-    await expect(sendMessage({ contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Blocked by lock', ownerId: 'agent-beta' })).rejects.toMatchObject({ status: 409, code: 'lease_held' })
+    const blocked = await jsonReq('POST', '/api/messages', { contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Blocked by lock' }, beta)
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json() as { code: string }).code).toBe('lease_held')
 
-    const renew = await jsonReq('POST', '/api/locks/renew', { targetKey: key, ownerId: 'agent-alpha', fencingToken: lock1.fencingToken, ttlSeconds: 300 })
+    const renew = await jsonReq('POST', '/api/locks/renew', { targetKey: key, fencingToken: lock1.fencingToken, ttlSeconds: 300 }, alpha)
     expect(renew.status).toBe(200)
     const renewed = await renew.json() as { expiresAt: number }
     expect(renewed.expiresAt).toBeGreaterThanOrEqual(lock1.expiresAt)
@@ -255,19 +256,19 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
     expect(listRes.status).toBe(200)
     expect((await listRes.json() as { targetKey: string }[]).map(l => l.targetKey)).toContain(key)
 
-    const sent = await sendMessage({ contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Allowed for holder', ownerId: 'agent-alpha' })
-    expect(sent.status).toBe('sent')
+    const sent = await jsonReq('POST', '/api/messages', { contactId: contact.id, channel: 'email', subject: 'Hi', body: 'Allowed for holder' }, alpha)
+    expect((await sent.json() as { status: string }).status).toBe('sent')
 
-    const rel = await jsonReq('POST', '/api/locks/release', { targetKey: key, ownerId: 'agent-alpha' })
+    const rel = await jsonReq('POST', '/api/locks/release', { targetKey: key }, alpha)
     expect(rel.status).toBe(200)
-    const lock2 = acquireLock({ targetKey: key, ownerId: 'agent-beta', ttlSeconds: 60 })
-    expect(lock2.fencingToken).toBe(1)
-    const lock3 = acquireLock({ targetKey: key, ownerId: 'agent-beta', ttlSeconds: 60 })
-    expect(lock3.fencingToken).toBe(2)
-    releaseLock({ targetKey: key, ownerId: 'agent-beta' })
+    const lock2 = acquireLock({ targetKey: key, ttlSeconds: 60 })
+    expect(lock2.fencingToken).toBe(2)
+    const lock3 = acquireLock({ targetKey: key, ttlSeconds: 60 })
+    expect(lock3.fencingToken).toBe(3)
+    releaseLock({ targetKey: key })
   })
 
-  it('stops a person own automations and AI, includes ownerName, and fails planned messages with Retry until unlocked', async () => {
+  it('stops a person own automations and AI, includes ownerName, and fails planned messages with Retry', async () => {
     const contact = createContact({ firstName: 'Casey', lastName: 'Lock', email: 'casey-lock@example.com' })
     const key = `contact:${contact.id}`
 
@@ -278,7 +279,7 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
     expect(lockRes.status).toBe(200)
     const lock = await lockRes.json() as { ownerId: string; ownerName: string; expiresAt: number }
     expect(lock.ownerId).toBe(FIRST_ID)
-    expect(lock.ownerName.length).toBeGreaterThan(0)
+    expect(lock.ownerName).toBe('you')
     expect(lock.expiresAt).toBeGreaterThan(Date.now())
 
     await expect(runAs({ actor: 'workflow', by: FIRST_ID, depth: 0 }, () => sendMessage({ contactId: contact.id, channel: 'email', subject: 'Auto', body: 'From workflow' }))).rejects.toMatchObject({ status: 409, code: 'lease_held' })
@@ -289,20 +290,14 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
     expect(failed.status).toBe('failed')
     expect(failed.error).toBe(CONTACT_LOCK_ERROR)
 
-    const retryLocked = await jsonReq('POST', `/api/messages/${planned.id}/retry`, {})
-    expect(retryLocked.status).toBe(200)
-    const stillFailed = await retryLocked.json() as { status: string; error: string }
-    expect(stillFailed.status).toBe('failed')
-    expect(stillFailed.error).toBe(CONTACT_LOCK_ERROR)
+    const retry = await jsonReq('POST', `/api/messages/${planned.id}/retry`, {})
+    expect(retry.status).toBe(200)
+    const sent = await retry.json() as { status: string; error: string | null }
+    expect(sent.status).toBe('sent')
+    expect(sent.error).toBeNull()
 
     const unlockRes = await jsonReq('POST', '/api/locks/release', { targetKey: key })
     expect(unlockRes.status).toBe(200)
-
-    const retryUnlocked = await jsonReq('POST', `/api/messages/${planned.id}/retry`, {})
-    expect(retryUnlocked.status).toBe(200)
-    const sent = await retryUnlocked.json() as { status: string; error: string | null }
-    expect(sent.status).toBe('sent')
-    expect(sent.error).toBeNull()
   })
 
   it('blocks sticky SHA-256 digests even for owner sends and refuses unblocking sticky entries', async () => {
@@ -331,7 +326,7 @@ describe('contact claim leases and sticky SHA-256 never-email enforcement', () =
   })
 })
 
-describe('CSV import/export, structured SSE, inbound hooks, and non-AI OOO fallback', () => {
+describe('CSV import/export, structured SSE, and non-AI OOO fallback', () => {
   it('imports and exports contacts and companies as CSV via PapaParse', async () => {
     const contactsCsv = 'first_name,last_name,email,company,job_title\nRiley,Chen,riley-csv@example.com,CsvCo,CTO\nCasey,Patel,casey-csv@example.com,CsvCo,VP Sales\n'
     const impContacts = await req('/api/contacts/import-csv', { method: 'POST', headers: { 'content-type': 'text/csv', 'x-crm': '1' }, body: contactsCsv })
@@ -387,22 +382,6 @@ describe('CSV import/export, structured SSE, inbound hooks, and non-AI OOO fallb
     expect(buffer).toContain('"topic":"contacts"')
     controller.abort()
     await reader.cancel().catch(() => {})
-  })
-
-  it('accepts signed inbound webhooks on POST /api/hooks/:id and rejects bad secrets', async () => {
-    const contact = createContact({ firstName: 'Hook', lastName: 'Target', email: 'hook-target@example.com' })
-    const secret = 'example_hook_secret_1234'
-    setSetting('inbound_hooks', { 'lead-signal': { secret, enabled: true } })
-
-    const payload = JSON.stringify({ contactId: contact.id, source: 'github-star' })
-    const badRes = await req('/api/hooks/lead-signal', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hook-secret': 'wrong' }, body: payload })
-    expect(badRes.status).toBe(401)
-
-    const sig = `sha256=${createHmac('sha256', secret).update(payload, 'utf8').digest('hex')}`
-    const okRes = await req('/api/hooks/lead-signal', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig }, body: payload })
-    expect(okRes.status).toBe(200)
-    const body = await okRes.json() as { ok: boolean; id: string; contactId: string }
-    expect(body).toMatchObject({ ok: true, id: 'lead-signal', contactId: contact.id })
   })
 
   it('parses out-of-office return dates deterministically without any AI key and defers workflow turns', async () => {

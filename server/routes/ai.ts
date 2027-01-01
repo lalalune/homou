@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import type { AiRunView } from '../../shared/ai.ts'
+import { EFFORTS } from '../../shared/models.ts'
 import type { AiRun, WorkflowGraph } from '../../shared/types.ts'
 import { approvalStageInput } from '../../shared/inputs.ts'
 import { agentInput, agentReport, agentView, catchUp, deleteAgent, draftAgent, getAgent, listAgents, listRuns, markHandled, saveAgent, startAgent, templates } from '../ai/agents.ts'
@@ -91,7 +92,7 @@ aiRoutes.get('/screen', c => { const { label, ideas = [] } = lookAt(c.req.query(
 aiRoutes.post('/chat', async c => {
   const input = await body(c, z.object({
     threadId: id.nullish(), message: z.string().max(60_000), context: z.object({ path: z.string().max(4000) }).partial().optional(),
-    model: modelChoice.optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
+    model: modelChoice.optional(), effort: z.enum(EFFORTS).optional(), rush: z.boolean().optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
   }))
   const events: { event: string; data: string }[] = []
   let wake = () => {}

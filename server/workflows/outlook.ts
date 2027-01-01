@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { boxesOf, sendsAs, type MailboxView } from '../../shared/campaigns.ts'
+import { boxesOf, sendsAs, SENT_BY, type MailboxView } from '../../shared/campaigns.ts'
 import type { Workflow, WorkflowGraph } from '../../shared/types.ts'
 import type { HoldUp } from '../../shared/views.ts'
 import { emailsAList } from '../../shared/workflows.ts'
@@ -70,8 +70,8 @@ export function outlook(w: Workflow, a: Ahead | undefined, { paused, total }: { 
   const held = shares ? full.map(m => ({ m, n: a.boxes.get(m.id)?.ready ?? 0 })).filter(x => x.n) : []
   if (held.length) { const n = held.reduce((n, x) => n + x.n, 0), [{ m }] = held; return say(`${people(n)} ${n === 1 ? 'waits' : 'wait'} for ${held.length > 1 ? `${held.length} of ${able.length} mailboxes, which are full for today` : `${m.email}, which has sent all it may today`}`, open, { ...(held.length === 1 && { mailboxId: m.id }), action: 'share_out' }) }
   if (enough && at >= tomorrow) return say(`Today's ${people(s.newPerDay!)} got their first email. Carries on ${sayWhen(open)}`, open, { calm: true })
-  const rests = all.filter(m => able.some(x => x.id === m.id && x.left) && (m.restUntil ?? 0) > now)
-  if (rests.length && rests.length === able.filter(m => m.left).length) return say(`Google says ${rests.length === 1 ? `${rests[0].email} sent` : 'its mailboxes sent'} too much. Tries again ${sayWhen(open)}`, open)
+  const rests = all.filter(m => able.some(x => x.id === m.id && x.left) && (m.restUntil ?? 0) > now), [by, other] = new Set(rests.map(m => SENT_BY[m.provider]))
+  if (rests.length && rests.length === able.filter(m => m.left).length) return say(`${other ? 'Its mailboxes sent' : `${by[0].toUpperCase()}${by.slice(1)} says ${rests.length === 1 ? `${rests[0].email} sent` : 'its mailboxes sent'}`} too much. Tries again ${sayWhen(open)}`, open)
   // Only when something is ready to go. Waiting for the days between two emails is not a hold-up.
   if (opening(s, now) !== now && soonest <= now && sendingDays(s).length) return say(`Outside its sending hours. Carries on ${sayWhen(open)}`, open, { calm: true })
   return say(null, open)

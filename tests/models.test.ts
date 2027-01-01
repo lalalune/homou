@@ -234,6 +234,15 @@ describe('the lists', () => {
     expect(model('ollama/tiny:1b')).toMatchObject({ can: { tools: false }, context: 8192, price: { input: 0, output: 0 } })
     expect(view.models.findIndex(m => !m.top)).toBeGreaterThan(view.models.findLastIndex(m => m.top))
   })
+  it('have the Codex model for as long as OpenAI has it, and tell how hard each one can think', async () => {
+    const before = LISTS.openai
+    LISTS.openai = { data: [{ id: 'gpt-6.2-sol', created: 3 }, { id: 'gpt-5.3-codex', created: 2, shutdown_date: '2027-04-01' }, { id: 'gpt-5.1', created: 1, shutdown_date: '2027-04-01' }] }
+    try { for (const c of ['openai', 'mistral', 'deepseek'] as const) await link(c) } finally { LISTS.openai = before }
+    const { models } = await (await req('GET', '/ai/models')).json() as ModelsView, model = (id: string) => models.find(m => m.id === id)
+    expect(model('openai/gpt-5.3-codex')).toMatchObject({ name: 'GPT-5.3 Codex', top: false, tier: null, endsOn: '2027-04-01', price: { input: 1.75, output: 14 }, can: { tools: true, pictures: true, pdf: false }, efforts: ['low', 'medium', 'high', 'xhigh'], rush: true })
+    expect(model('openai/gpt-5.1')).toBeUndefined()
+    expect(['mistral/mistral-5-flash', 'deepseek/deepseek-v4-pro', 'claude/claude-sonnet-5-6'].map(id => [model(id)?.efforts, model(id)?.rush])).toEqual([[[], false], [['low', 'high', 'xhigh'], false], [undefined, undefined]])
+  })
   it('are read again once a day, and stay as they were when that fails', async () => {
     await link('openai')
     const before = LISTS.openai
@@ -405,6 +414,18 @@ describe('cost', () => {
     expect([costUsd, spentThisMonth()]).toEqual([0, 50])
     await link('mistral')
     await expect(askText({ kind: 'other', prompt: 'hi', model: 'mistral/mistral-5-flash' })).rejects.toMatchObject({ code: 'ai_limit' })
+  })
+  it('thinks as hard as it is told, and counts twice as much for a faster answer', async () => {
+    await link('openai')
+    const last = () => fakes.asked.at(-1)!.heard!, cost = async (more: object) => (await startChat({ message: 'Hi', ...more }).finished).costUsd!
+    const usual = await cost({})
+    expect([last().effort, last().body.service_tier, last().body.max_output_tokens]).toEqual(['low', undefined, 32_000])
+    expect(await cost({ effort: 'xhigh', rush: true })).toBeCloseTo(usual * 2, 9)
+    expect([last().effort, last().body.service_tier, last().body.max_output_tokens]).toEqual(['xhigh', 'priority', 64_000])
+    expect((await req('POST', '/ai/chat', { message: 'Hi', effort: 'endless' })).status).toBe(400)
+    await link('deepseek')
+    await cost({ model: 'deepseek/deepseek-v4-pro', effort: 'xhigh', rush: true })
+    expect([last().effort, last().body.service_tier]).toEqual(['max', undefined])
   })
   it('knows the higher price of long prompts and of busy hours', () => {
     const { price } = KNOWN.openai[0], used = (input: number) => ({ input, output: 1000, cacheRead: 0, cacheWrite: 0 })

@@ -20,7 +20,7 @@ import { api, qs, showError } from '@/lib/api'
 import { dateTime, plural } from '@/lib/format'
 
 const KINDS = {
-  all: ['Everything', ''], in: ['Signing in', 'signed_in,signed_out,wrong_password,wrong_code,joined,password_changed,code_on,code_off,not_me'], may: ['Roles and links', 'added,link_made,link_ended,changed,paused,resumed,left,back,looked_as,settings'],
+  all: ['Everything', ''], in: ['Signing in', 'signed_in,signed_out,wrong_password,wrong_code,joined,password_changed,code_on,code_off,token_made,token_ended,not_me'], may: ['Roles and links', 'added,link_made,link_ended,changed,paused,resumed,left,back,looked_as,settings'],
   given: ['Given to somebody', 'given'], work: ['Changes and messages', ''],
 } as const
 const PAGE = 100
@@ -54,6 +54,8 @@ function say({ what, detail: d, about }: TeamLogLine, name: (id: string | null) 
     case 'password_changed': return `chose a new password${d?.link ? ' with a link' : ''}`
     case 'code_on': return 'turned on the six-digit code'
     case 'code_off': return 'turned off the six-digit code'
+    case 'token_made': return `made the API token "${String(d?.name ?? '')}"`
+    case 'token_ended': return `revoked the API token "${String(d?.name ?? '')}"`
     case 'not_me': return `said that somebody else joined as ${whom}`
     case 'added': return `added ${whom}`
     case 'link_made': return `made a new link for ${whom}`

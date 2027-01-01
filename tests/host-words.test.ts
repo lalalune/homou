@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { saveAiSettings } from '../server/ai/client.ts'
+import { db, mailboxes } from '../server/db/index.ts'
 import { notes } from '../server/host/move.ts'
 import { vercel } from '../server/host/vercel.ts'
 import { cloudflare } from '../server/providers/cloud-setup.ts'
@@ -29,4 +30,10 @@ it('says before the move that AI needs a key online, only while Claude is connec
   expect(ai()).toEqual({ key: 'ai', text: 'Online, AI needs an API key. Signing in with Claude only works on this computer, so agents and automations that use it wait there until you add a key, which is paid by use.', link: '/settings/connections#claude' })
   saveAiSettings({ mode: 'key', keyHint: 'abcd' })
   expect(ai()).toBeUndefined()
+})
+it('says before the move to Cloudflare which mailboxes stop there', () => {
+  const mail = (to: 'cloudflare' | 'vercel') => notes(to).find(n => n.key === 'mail')?.text
+  db.insert(mailboxes).values([{ id: 'a', email: 'sam@example.com', provider: 'smtp' }, { id: 'b', email: 'kim@example.com' }]).run()
+  expect(mail('cloudflare')).toMatch(/^Cloudflare opens no connection to a mail server, so nothing goes out from sam@example\.com there/)
+  expect(mail('vercel')).toBeUndefined()
 })

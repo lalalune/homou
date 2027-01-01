@@ -103,6 +103,10 @@ export type EmailSend = typeof emailSends.$inferSelect
 export type EmailEvent = typeof emailEvents.$inferSelect
 export type Mailbox = typeof mailboxes.$inferSelect
 export type Blocked = typeof blocklist.$inferSelect
+export const HASHED = 'sha256:'
+export const isHashed = (b: Blocked) => b.value.startsWith(HASHED)
+export const blockedName = (b: Blocked) => (isHashed(b) ? 'Hidden address or domain' : b.value)
+export const blockAgain = (b: Blocked) => ({ ...(isHashed(b) ? { digests: [b.value.slice(HASHED.length)] } : { values: [b.value] }), reason: b.reason })
 
 // ---- Numbers ----
 
@@ -172,17 +176,23 @@ function ofPeople(as: Exclude<SendAs, { kind: 'usual' }>, all: Box[]) {
 }
 const pickedBoxes = (email: Partial<EmailSettings> | undefined, all: Box[]) => [...new Set([...email?.mailboxes ?? [], ...all.filter(m => m.tags.some(t => email?.mailboxTags?.includes(t))).map(m => m.id)])]
 
+export type EmailProvider = 'google' | 'resend' | 'smtp'
+export const SENT_BY: Record<EmailProvider, string> = { google: 'Google', resend: 'Resend', smtp: 'your mail server' }
+export type SmtpConfig = { host: string; port: number; secure: boolean; user: string }
+export type ImapConfig = SmtpConfig & { mailbox: string }
+export type MailboxProviderConfig = { smtp?: SmtpConfig; imap?: ImapConfig; syncMail?: boolean }
+
 /** `other`: another tab, or filed away by a rule. `missing`: it was not there after some minutes. `failed`: it did not go out. */
 export type Landed = 'waiting' | 'inbox' | 'promotions' | 'other' | 'spam' | 'missing' | 'failed'
 /** One email that went from a mailbox to the owner's other ones, to see where it lands. `today` is how many of these checks there were on that day. */
 export type InboxCheck = { at: number; today: number; subject: string; results: { mailboxId: string; email: string; where: Landed; ref: string | null; note?: string }[] }
-export type DnsHealth = { checkedAt: number; spf: boolean; dkim: boolean; dmarc: boolean; mx: boolean }
+export type DnsHealth = { checkedAt: number; spf: boolean; dkim: boolean | null; dmarc: boolean; mx: boolean }
 export type MailboxView = Mailbox & {
   /** Everyday email goes out from here. */
   main: boolean
   connected: boolean
   problem: string | null
-  fix: 'sign_in' | { label: string; url: string } | null
+  fix: 'sign_in' | 'credentials' | { label: string; url: string } | null
   /** Google signs it out then, because the Google app is not published yet. */
   endsAt: number | null
   /** What people write to it and what it writes shows up in conversations. Off: only answers to automations. */
@@ -213,5 +223,7 @@ export type MailboxView = Mailbox & {
   /** How many automations send from it. */
   automations: number
   lastSyncAt: number | null
+  readsMail: boolean
+  webhookUrl: string | null
 }
 export type TrackingStatus = { connected: boolean; /** Where the pixel and links point. */ url: string | null; lastSyncAt: number | null; problem: string | null; tokenUrl: string }

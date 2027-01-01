@@ -67,6 +67,7 @@ describe('with a ChatGPT plan', () => {
     const text = await (await req('GET', '/api/ai/models')).text(), view = JSON.parse(text) as ModelsView
     expect(view.companies.find(c => c.key === 'openai')).toMatchObject({ connected: true, mode: 'signin', signin: 'browser', keyHint: null })
     expect(view.models.map(m => m.id)).toEqual(['openai/gpt-6.2-sol', 'openai/gpt-6-luna'])
+    expect(view.models.map(m => [m.efforts, m.rush])).toEqual([[['low', 'high'], false], [['low', 'medium', 'high', 'xhigh'], false]])
     for (const secret of ['plan_', 'refresh_', 'name@example.com']) { expect(text).not.toContain(secret); expect(page).not.toContain(secret) }
     expect((await (await req('GET', '/api/connections/cards')).json()).find((c: { key: string }) => c.key === 'openai')).toMatchObject({ detail: 'Your ChatGPT plan', costs: 'Nothing on top of your ChatGPT plan' })
     expect((await askText({ kind: 'other', prompt: 'hi' })).costUsd).toBe(0)

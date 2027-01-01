@@ -25,6 +25,9 @@ export const isCompany = (key: unknown): key is CompanyKey => COMPANIES.includes
 /** What a chat, an agent or a step can be told to use without naming a model. smart: the default. fast: the one for quick jobs. best: the strongest one of the company the default is from. */
 export type ModelTier = 'fast' | 'smart' | 'best'
 export const TIERS: readonly ModelTier[] = ['fast', 'smart', 'best']
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+export type Effort = (typeof EFFORTS)[number]
+export const EFFORT_NAMES: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Highest' }
 /** The company, a slash, and the name the company itself uses: "claude/claude-sonnet-5-6", "openrouter/mistralai/some-model". */
 export type ModelId = `${CompanyKey}/${string}`
 /** What is saved on a chat, an agent and a step. What was saved before there was a choice of companies is a tier, and still means the same. */
@@ -63,6 +66,8 @@ export type Model = {
   context: number | null
   /** The company takes it away on this day, "YYYY-MM-DD". */
   endsOn?: string | null
+  efforts?: Effort[]
+  rush?: boolean
 }
 
 /** Why a company does not answer right now. */

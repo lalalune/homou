@@ -1,7 +1,7 @@
 import { gte, sql, sum } from 'drizzle-orm'
 import { z } from 'zod'
 import { FIRST_ID } from '../../shared/team.ts'
-import { COMPANIES, COMPANY, companyOf, fullName, isModelChoice, isTier, nameAt, TIERS, type AiProblem, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelErrorData, type ModelId, type ModelsView, type ModelTier } from '../../shared/models.ts'
+import { COMPANIES, COMPANY, companyOf, EFFORTS, fullName, isModelChoice, isTier, nameAt, TIERS, type AiProblem, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelErrorData, type ModelId, type ModelsView, type ModelTier } from '../../shared/models.ts'
 import { aiRuns, db, withDeleted } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
@@ -262,8 +262,8 @@ export async function refreshLists(now = Date.now()) {
 const CLAUDE: [ModelTier, name: string][] = [['smart', 'Sonnet 5.6'], ['fast', 'Haiku 5.5'], ['best', 'Opus 5.6']]
 const CLAUDE_PRICES: Record<ModelTier, Model['price']> = { fast: { input: 0.1, output: 0.5 }, smart: { input: 2, output: 10 }, best: { input: 4, output: 20 } }
 function modelsAt(company: CompanyKey): Model[] {
-  if (company === 'claude') return CLAUDE.map(([tier, name]) => ({ id: claudeId(tier), company, name, top: true, tier, price: CLAUDE_PRICES[tier], can: { tools: true, pictures: true, pdf: true }, context: 1_000_000 }))
-  return specsOf(company).map(({ id, name, can, context, price, endsOn }) => ({ id: `${company}/${id}` as ModelId, company, name, top: company === 'ollama' || KNOWN[company].some(k => k.id === id && !k.quiet), tier: tierOf(company, id), price: price && { input: price.input, output: price.output }, can, context, ...(endsOn && { endsOn }) }))
+  if (company === 'claude') return CLAUDE.map(([tier, name]) => ({ id: claudeId(tier), company, name, top: true, tier, price: CLAUDE_PRICES[tier], can: { tools: true, pictures: true, pdf: true }, context: 1_000_000, efforts: [...EFFORTS] }))
+  return specsOf(company).map(({ id, name, can, context, price, endsOn, efforts }) => ({ id: `${company}/${id}` as ModelId, company, name, top: company === 'ollama' || KNOWN[company].some(k => k.id === id && !k.quiet), tier: tierOf(company, id), price: price && { input: price.input, output: price.output }, can, context, efforts: EFFORTS.filter(e => efforts?.includes(e) || (e === 'xhigh' && efforts?.includes('max'))), rush: !!price?.rush && modeOf(company) === 'key', ...(endsOn && { endsOn }) }))
 }
 /** What was billed this month, for each company. */
 export function spentBy(since: number): Partial<Record<CompanyKey, number>> {

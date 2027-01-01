@@ -21,6 +21,7 @@ All of them were downloaded on 2026-12-24 from the company itself, without chang
 | `hunter.svg` | The mark in the header of hunter.io |
 | `instantly.png` | The icon of instantly.ai |
 | `lusha.svg` | The mark in the header of lusha.com |
+| `mailbox.svg` | No company: an envelope for any other mailbox, drawn here |
 | `mistral.svg` | The mark in the header of mistral.ai |
 | `ollama.png` | The logo in the source of Ollama, github.com/ollama/ollama |
 | `openai.svg` | The mark in the header of developers.openai.com |
@@ -32,4 +33,4 @@ All of them were downloaded on 2026-12-24 from the company itself, without chang
 | `twilio.svg` | The mark in the header of twilio.com |
 | `vercel.svg` | The black symbol from vercel.com/geist/brands, a plain triangle, drawn here in the same proportions |
 
-The black ones (A-Leads, GitHub, Grok, Lusha, Ollama, OpenAI, OpenRouter, Perplexity and Vercel) are shown in white on a dark screen, as their owners do. `components/app/brand-logo.tsx` is the one place that uses these files.
+The black ones (A-Leads, GitHub, Grok, Lusha, the envelope, Ollama, OpenAI, OpenRouter, Perplexity and Vercel) are shown in white on a dark screen, as their owners do. `components/app/brand-logo.tsx` is the one place that uses these files.

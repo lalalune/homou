@@ -5,7 +5,7 @@ import { CARDS, cardLink, MY_ACCOUNT, type Fix } from '@shared/connections'
 import { Bar, useBusy } from '@/components/app/bar'
 import { useOnline } from '@/features/needs/sleep'
 import { useNow } from '@/hooks/use-now'
-import { CONNECTION_CARDS, ME, usePref } from '@/lib/queries'
+import { CONNECTION_CARDS, ME, useMailboxes, usePref } from '@/lib/queries'
 import { Solve } from './connection-card'
 import { useIsOwner } from './sections'
 
@@ -16,13 +16,14 @@ const same = (key: string, a: string, b: string) => a === b || (key !== 'phone' 
 export function ConnectionBanner() {
   const { data: me, isFetchedAfterMount: meAgain } = useQuery(ME), owner = useIsOwner(), online = useOnline(), { pathname, search } = useLocation(), now = useNow(), busy = useBusy()
   const { data: cards = [], isFetchedAfterMount: cardsAgain } = useQuery({ ...CONNECTION_CARDS, enabled: owner, ...(online && { refetchInterval: false as const }) })
+  const signedOut = !!me?.todo?.includes('sign_in'), login = useMailboxes(signedOut).data?.find(m => m.memberId === me?.id && m.fix === 'credentials')
   const [hidden, setHidden] = usePref<Record<string, { text: string; until: number }>>('connection_banner', {})
   const all = cards.flatMap<Trouble>(({ key, problem: p }, i) => {
     if (!p || p.quiet || cards.findIndex(c => c.problem?.text === p.text) < i) return []
     const name = CARDS.find(c => c.key === key)?.name
-    return [{ key, text: !name || p.text.includes(name) || p.text.startsWith('AI ') ? p.text : `${name}: ${p.text}`, fix: p.fix?.url || p.fix?.account ? p.fix : { label: p.fix?.label ?? 'See what to do', url: cardLink(key) } }]
+    return [{ key, text: !name || p.text.includes(name) || p.text.startsWith('AI ') ? p.text : `${name}: ${p.text}`, fix: p.fix?.url || p.fix?.account || p.fix?.mailbox ? p.fix : { label: p.fix?.label ?? 'See what to do', url: cardLink(key) } }]
   })
-  if (me?.todo?.includes('sign_in') && !all.some(t => t.key === 'google')) all.unshift({ key: 'mailbox', text: 'Your mailbox is signed out. Its email waits until you sign in again.', fix: { label: 'Sign in again', url: MY_ACCOUNT } })
+  if (signedOut && !all.some(t => ['google', 'smtp', 'resend'].includes(t.key))) all.unshift({ key: 'mailbox', ...(login ? { text: `${login.email} does not work right now. ${login.problem}`, fix: { label: 'Update the login', mailbox: login.id } } : { text: 'Your mailbox is signed out. Its email waits until you sign in again.', fix: { label: 'Sign in again', url: MY_ACCOUNT } }) })
   const shown = all.filter(t => !(t.fix.url && (pathname + search).startsWith(t.fix.url.split('#')[0])) && !(hidden[t.key]?.until > now && same(t.key, hidden[t.key].text, t.text))), [first] = shown
   if (busy || pathname === ALL || !first) return null
   const hide = () => {

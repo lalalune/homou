@@ -61,9 +61,9 @@ export function forgetLostSecrets() {
   if (!lost.length) return
   for (const name of lost) removeSetting(name)
   const ais = COMPANIES.filter(c => lost.includes(`ai_key_${c}`) || lost.includes(`ai_plan_${c}`))
-  const what = [...new Set([lost.includes('phone') && 'Twilio', lost.some(name => name.startsWith('google')) && 'Google', lost.includes('ai_key') && 'Claude', ...ais.map(c => COMPANY[c].name), lost.includes('cloud') && 'Cloudflare', lost.includes('github_token') && 'GitHub', lost.includes('search_key') && 'Perplexity'].filter(Boolean))]
+  const what = [...new Set([lost.includes('phone') && 'Twilio', lost.some(name => name.startsWith('google')) && 'Google', lost.some(name => name.startsWith('mailbox_secret_')) && 'your mailboxes', lost.includes('ai_key') && 'Claude', ...ais.map(c => COMPANY[c].name), lost.includes('cloud') && 'Cloudflare', lost.includes('github_token') && 'GitHub', lost.includes('search_key') && 'Perplexity'].filter(Boolean))]
   // Practice mode would quietly swallow what used to go out for real.
-  if (lost.includes('phone') || lost.includes('google_tokens')) setSetting('practice_mode', false)
+  if (lost.includes('phone') || lost.includes('google_tokens') || lost.some(name => name.startsWith('mailbox_secret_'))) setSetting('practice_mode', false)
   if (lost.includes('ai_key')) setSetting('ai', { ...getSetting<object>('ai'), mode: null, keyHint: null })
   if (ais.length) { const all = getSetting<{ companies: object }>('ai_companies'); setSetting('ai_companies', { ...all, companies: Object.fromEntries(Object.entries(all?.companies ?? {}).filter(([c]) => !ais.includes(c as CompanyKey))) }) }
   notify(`Connect ${what.join(' and ')} again`, { body: 'The saved sign-ins cannot be read, because the hidden .key file that belongs to this data is missing.', link: '/settings/connections' })

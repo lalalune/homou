@@ -9,12 +9,14 @@ import { duty } from '../lib/duty.ts'
 import { AppError, needs, notConnected, notFound } from '../lib/errors.ts'
 import { doneBefore, heldMessages } from '../lib/hold.ts'
 import { missingTags, render } from '../lib/merge.ts'
+import { asksInASentence, minorSaysStop, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
 import { TwilioError } from '../providers/twilio-api.ts'
 import { checkFirst, triedAt } from '../providers/twilio.ts'
 import { emailProvider, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
+import { UNSURE } from '../providers/resend.ts'
 import { logActivity, markSeen, notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
 import { wrongNumbers, wrongNumberText } from './call-list.ts'
@@ -27,7 +29,7 @@ import { answeredBy, forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrig
 import { attachFile, getFile, onItsWay, updateFile } from './files.ts'
 import { alone, eyesOf, isAdmin, memberOf, newContacts, noRight, who, standIns } from './members.ts'
 import { BLOCKED, isStickyBlocked, neverEmail } from './never-email.ts'
-import { assertNotLocked, assertNotLockedByOther, CONTACT_LOCK_ERROR } from './locks.ts'
+import { assertNotLocked, CONTACT_LOCK_ERROR, getActiveLock, lockAgainst } from './locks.ts'
 import { agentNumbers, numberFor } from './phone-numbers.ts'
 import { assertCarriersTake, confirmFirst } from './registration.ts'
 import { speakerFor, writing } from './speaker.ts'
@@ -68,7 +70,7 @@ export type SendInput = {
   seenId?: string | null
   /** Send it all the same, whoever answered since or does not see who it is about. */
   again?: boolean
-  ownerId?: string
+  throughLock?: boolean
 }
 
 /** Outside email comes through here, so no pattern may take longer than one pass over it. */
@@ -82,7 +84,7 @@ export const STOP = /^[\s.!]*(stop|stopall|unsubscribe|cancel|end|quit|revoke|op
 const START = /^[\s.!]*(start|unstop|yes)[\s.!]*$/i
 /** The same in their own words, which counts just as much. Only what can mean nothing else: "Don't text me before nine" is no such thing. */
 const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)/i
-export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && NO_TEXTS.test(text.replace(/[’‘]/g, "'")))
+export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && (NO_TEXTS.test(text.replace(/[’‘]/g, "'")) || onlyAsksToStop(text, 'sms') || asksInASentence(text, 'sms')))
 /** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. `written`: when you wrote it, which can be long before it goes out. */
 function bumpConversation(m: Message, history = false, automatic = false, written = m.createdAt) {
   const inbound = m.direction === 'in'
@@ -136,7 +138,7 @@ function assertReachable(contact: ContactView, channel: 'sms' | 'email', to: str
 }
 
 /** What the owner wrote or said yes to. */
-const byOwner = (source: Message['source'], id?: string) => source === 'me' || !!(id && db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.id, id), eq(approvals.status, 'approved'))).get())
+const byOwner = (source: Message['source'], id?: string) => (source === 'me' && !currentActor().token) || !!(id && db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.id, id), eq(approvals.status, 'approved'))).get())
 function assertWanted(contactId: string, channel: 'sms' | 'email', to: string, m: { cc?: string | null; bcc?: string | null; offer?: boolean }, source: Message['source'], id?: string) {
   for (const address of addresses([to, m.cc, m.bcc].join(','))) {
     const sticky = isStickyBlocked(address)
@@ -147,7 +149,7 @@ function assertWanted(contactId: string, channel: 'sms' | 'email', to: string, m
     const why = heldBack(contactId, to, { offer: m.offer })
     if (why) throw new AppError(why, { status: 409, code: 'no_consent' })
   // Sending one again is a click of yours, whoever wrote it.
-  } else if (currentActor().actor !== 'me') for (const address of addresses([to, m.cc, m.bcc].join(','))) {
+  } else if (currentActor().actor !== 'me' || currentActor().token) for (const address of addresses([to, m.cc, m.bcc].join(','))) {
     const no = neverEmail(contactId, address)
     if (no) throw new AppError(`${address}: ${BLOCKED[no].toLowerCase()}, so nothing automatic writes there. You can still do it yourself`, { status: 409, code: 'never_email' })
   }
@@ -240,8 +242,7 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (channel === 'email') for (const a of addresses([to, input.cc, input.bcc].join(','))) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) throw new AppError(`"${a}" is not an email address`)
   assertReachable(contact, channel, to, input)
   assertWanted(contact.id, channel, to, input, actor.actor, input.id)
-  if (actor.actor === 'workflow' || actor.actor === 'campaign' || actor.actor === 'agent') assertNotLocked(contact.id)
-  else assertNotLockedByOther(contact.id, input.ownerId)
+  if (!input.throughLock) assertNotLocked(contact.id, { byHand: actor.actor === 'me' })
   const whose = input.practice ? { sample: true } : contact
   // Nobody real gets these, so nothing has to be there or to work. What was chosen is written down all the same.
   const said = contact.sample || (input.practice && channel === 'sms') ? { memberId: input.as?.kind === 'member' ? input.as.id : me?.id ?? null, mailboxId: input.mailboxId } : speakerFor({ contactId: contact.id, channel, as: input.as, picked: channel === 'sms' ? input.fromNumbers ?? agentNumbers() : input.mailboxId, threadId: input.threadId })
@@ -274,19 +275,26 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
  * Another computer does the sending, or a file for it is still on its way here. Then it stays planned and goes out from there, or
  * from here, within seconds. Practice never leaves the CRM, so that needs nobody.
  */
-function leaveIt(id: string) {
+function leaveIt(id: string, click: boolean) {
   const m = db.select().from(messages).where(eq(messages.id, id)).get()
   if (!m || m.provider === 'practice' || (m.status !== 'queued' && m.status !== 'scheduled')) return false
   if (duty.mine() && !db.select().from(files).where(eq(files.messageId, id)).all().some(onItsWay)) return false
-  if (m.status === 'queued') { db.update(messages).set({ status: 'scheduled', scheduledAt: Date.now() }).where(eq(messages.id, id)).run(); changed('messages', 'conversations') }
+  const writtenNow = click && getActiveLock(m.contactId) ? { createdAt: Date.now() } : null
+  if (m.status === 'queued' || writtenNow) { db.update(messages).set({ status: 'scheduled', scheduledAt: Date.now(), ...writtenNow }).where(eq(messages.id, id)).run(); changed('messages', 'conversations') }
   return true
 }
 const GONE = 'They were deleted, so this was not sent'
 /** Whether the person it is for was deleted while it was on its way out. */
 export const goneWith = (id: string) => { const m = withDeleted(() => db.select({ contactId: messages.contactId }).from(messages).where(eq(messages.id, id)).get()); return !!m && isDeleted(m.contactId) }
+const LONGER_THAN_UNDO = 30_000
+function assertNoLock(m: Message, written: number, click: boolean) {
+  const planned = m.source === 'me' ? !click && (isMany(m) || (m.scheduledAt ?? 0) - written > LONGER_THAN_UNDO) : !!m.scheduledAt
+  if (planned) assertNotLocked(m.contactId, { message: CONTACT_LOCK_ERROR })
+  else if (m.source === 'me') assertNotLocked(m.contactId, { byHand: true })
+}
 /** Claims the row before calling the provider, so a restart or a double click can never send it twice. */
-export async function deliver(id: string): Promise<MessageView> {
-  if (leaveIt(id)) return getMessage(id)
+export async function deliver(id: string, click = false): Promise<MessageView> {
+  if (leaveIt(id, click)) return getMessage(id)
   const next = db.select().from(messages).where(and(eq(messages.id, id), eq(messages.channel, 'sms'), eq(messages.provider, 'twilio'), inArray(messages.status, ['queued', 'scheduled']))).get()
   if (next && !byOwner(next.source, id)) await confirmFirst(next)
   // Whoever is deleted gets nothing. It stays as it is, for when they are back.
@@ -302,7 +310,7 @@ export async function deliver(id: string): Promise<MessageView> {
     const contact = getContact(claimed.contactId)
     assertReachable(contact, claimed.channel, claimed.toAddress ?? '', claimed)
     assertWanted(contact.id, claimed.channel, claimed.toAddress ?? '', claimed, claimed.source, id)
-    if (claimed.scheduledAt || claimed.source === 'workflow' || claimed.source === 'campaign' || claimed.source === 'agent') assertNotLocked(contact.id, CONTACT_LOCK_ERROR)
+    assertNoLock(claimed, written ?? claimed.createdAt, click)
     // It can turn out while the others are still waiting for their morning.
     if (isMany(claimed) && wrongNumbers(contact.id).has(`${contact.id} ${claimed.toAddress}`)) throw new AppError(wrongNumberText(claimed.toAddress!, contact.name), { status: 409, code: 'wrong_number' })
     provider = providerFor(claimed, contact)
@@ -347,13 +355,16 @@ export const toWriter = (m: Pick<Message, 'source' | 'memberId'>) => { const id 
 /** For a message that goes out by itself, long after it was written: still their doing. */
 export const asWriter = (m: Pick<Message, 'source' | 'memberId' | 'runId'>) => ({ actor: m.source, runId: m.runId ?? undefined, depth: 0, by: m.source === 'me' || m.source === 'agent' ? m.memberId : null })
 export const BOUNCED = 'This email bounced.', hasBounced = (error?: string | null) => /^This email (bounced|came back)\./.test(error ?? '')
+const assertMayGoByClick = (m: Message) => assertNotLocked(m.contactId, { byHand: m.source === 'me' })
+export const stoppedByLock = (m: Message) => runAs(asWriter(m), () => !!lockAgainst(m.contactId, m.source === 'me'))
 export async function retryMessage(id: string) {
-  const was = db.select().from(messages).where(eq(messages.id, id)).get()
-  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(hasBounced(was?.error) && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
+  const was = db.select().from(messages).where(eq(messages.id, id)).get(), sendsAnew = !!was?.providerId || hasBounced(was?.error) || (was?.error === UNSURE && currentActor().actor === 'me')
+  if (was?.status === 'failed') assertMayGoByClick(was)
+  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
   // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
   if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)
-  return deliver(id)
+  return deliver(id, true)
 }
 /** Attachments are kept with the person, so undoing a send never loses a file. */
 export function cancelScheduled(id: string) {
@@ -376,6 +387,8 @@ export async function updateScheduled(id: string, patch: Partial<Pick<SendInput,
   if (rest.body !== undefined && !rest.body.trim() && !fileIds?.length) throw new AppError('Message is empty')
   for (const f of fileIds ?? []) getFile(f)
   if (Object.values(rest).some(v => v !== undefined) || fileIds) assertTheirs(id)
+  const goesNow = scheduledAt !== undefined && scheduledAt <= Date.now() && db.select().from(messages).where(eq(messages.id, id)).get()
+  if (goesNow) assertMayGoByClick(goesNow)
   const row = db.update(messages).set({ ...rest, scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
   if (!row) throw new AppError('That message is no longer scheduled')
   if (fileIds) {
@@ -383,7 +396,7 @@ export async function updateScheduled(id: string, patch: Partial<Pick<SendInput,
     for (const f of fileIds) if (getFile(f).messageId !== id) attachFile(f, { messageId: id, contactId: row.contactId })
   }
   changed('messages')
-  return row.scheduledAt! <= Date.now() ? deliver(id) : getMessage(id)
+  return row.scheduledAt! <= Date.now() ? deliver(id, true) : getMessage(id)
 }
 const TOO_LATE = 3 * 3_600_000, A_WHILE = 10 * 60_000
 /** An agent planned it for later, and since then they wrote or got something else. */
@@ -468,7 +481,7 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
   const { channel, provider, providerId } = input
   if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return null
   // In a chat these are words like any other. Carriers only listen for them in texts.
-  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body)
+  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body), minor = inbound && !input.website && !input.history && !input.automatic && !input.bulk && saysMinor(input.body), silence = minor && (stop || minorSaysStop(input.body))
   const other = inbound ? input.from : input.to ?? ''
   const address = channel === 'sms' ? { phone: other } : { email: other }
   let contact = input.contactId ? withDeleted(() => getContact(input.contactId!)) : anybody(address)
@@ -516,8 +529,10 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
     if (stop) sayNo(row)
     else if (texted && START.test(input.body) && dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
-    notify(`${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
-    if (!input.bulk) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
+    if (silence) setDnd(contactId, { all: true }, 'May be a minor and asked to stop. Do not disturb turned on')
+    if (minor) engine.stopFor(contactId, 'They may be a minor')
+    notify(minor ? `${name} may be a minor` : `${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: minor ? `Automations have stopped for them${silence ? ' and do not disturb is on' : ''}. They wrote: ${preview(row)}` : preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
+    if (!input.bulk && !minor) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
     return getMessage(row.id)
   }))
   return gone ? withDeleted(store) : store()

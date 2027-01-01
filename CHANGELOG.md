@@ -3,15 +3,74 @@
 ## Next
 
 **Conversations**
-- **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
+- "Please stop", "wrong number, stop" and other clear ways to say it turn texts off like STOP does, and end emails too. "Remove my number" turns off texts only. When something else is said with it, such as "Stop! That sounds amazing", it is left for you to read. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
+- When somebody writes that they are a minor, or that the phone belongs to one, automations end for them and you get a notice. When they also ask to stop, do not disturb goes on.
+
+**Email**
+- **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
+
+**Ask AI**
+- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
+- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
+- Have an answer of Ask AI read aloud: the speaker below it.
+
+**Home**
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
 
 **Agents, MCP and organization**
-- **Native MCP server (`homou mcp` and `POST /api/mcp`):** zero-dependency JSON-RPC 2.0 MCP support over stdio and Streamable HTTP with 15 domain tools (including `homou_projects_segments`), `homou_request` full-API access, automatic live-server probing for instant UI refresh, live schema/account resources, and `homou connect` client config output.
-- **Projects and target segments:** organize pipelines, companies, contacts, and opportunities by project and target segment (`active`, `testing`, `paused`, `ignored`) with a sidebar project switcher, a `/segments` screen, and REST + MCP support.
-- **Personal API tokens and approval staging:** create and revoke `hm_live_` tokens and copy MCP snippets under Settings > API & MCP. Tokens with "Always ask before sending" cannot send directly, create tokens, or add people to automations.
-- **Contact locks and permanent SHA-256 never-email entries:** lock a contact by hand from the contact profile or conversation (or via `/api/locks`) to stop automations, AI, and other senders until unlocked; planned messages that hit a lock fail with "Failed due to contact lock" and keep the Retry button. Permanent (`sticky`) never-email entries can store SHA-256 digests.
-- **Faster pipeline counts, paged deals, and domain lookup:** `POST /api/opportunities/counts` counts in SQL, `POST /api/opportunities/query` accepts `limit` and `offset`, and `GET /api/companies/existing` matches companies by normalized domain using an index.
-- **Server CSV, live event stream, inbound hooks, and out-of-office fallback:** import and export contacts and companies as CSV from the server, follow `{ topic, ts }` updates on `GET /api/events/stream`, receive webhooks at `POST /api/hooks/:id`, and parse out-of-office return dates even when no AI key is connected.
+- **Connect other AI apps and your own scripts:** create a token under Settings, API & MCP, pick your app, such as Claude Code, Codex, Cursor or VS Code, and paste the text it shows. It can do what you can do, texts and emails included, and keeps to who agreed to texts and to your never-email list. Choose "Ask me first" and everything beyond editing contacts, companies, opportunities, tasks and notes waits under For review until you say yes. No token can buy anything, change a password or change your team.
+- **Projects and segments:** for more than one product, or for several kinds of customers. Put contacts, companies, opportunities and pipelines into a project or a segment, one by one or many at once, and look at one project or at all of them. Every list says which one it shows. You find them in the menu of Contacts, under "Segments and projects". Until you make one, nothing looks different.
+- **For developers:** an MCP server at `POST /api/mcp` with 15 tools and `homou_request` for every other route, and the whole API at `/api` with the same token. What a token may do is in docs/api.md, "Personal API tokens".
+- **Contact locks and permanent SHA-256 never-email entries:** lock a contact for 24 hours from the contact profile, the "..." menu of a conversation or `/api/locks`. Everybody sees who did it and until when. What you write by hand still goes out. Teammates, AI and tools are stopped, automations wait and then go on where they were, and planned messages fail with "Failed due to contact lock" and keep the Retry button. It holds on every computer that shares the CRM. Permanent (`sticky`) never-email entries can store SHA-256 digests.
+- **Faster pipeline counts, paged deals, and domain lookup:** `POST /api/opportunities/counts` counts in SQL, `POST /api/opportunities/query` accepts `limit` and `offset`, and `GET /api/companies/existing` also finds a company by its `domain`.
+- **CSV files through the server do what the import on screen does:** they find your own fields, further emails and phone numbers, and nobody who opted out comes in as reachable. Companies are never mixed up because both have a page on facebook.com, and the answer names everyone who was left as they were.
+- **Server CSV, live event stream, and out-of-office fallback:** import and export contacts and companies as CSV from the server, follow `{ topic, ts }` updates on `GET /api/events/stream`, and read from an out-of-office answer when somebody is back, also without AI, if it clearly says so.
+
+## 1.5.0
+
+**AI and what your company knows**
+- **AI uses your Company knowledge everywhere:** AI research, AI write and AI decide in automations, suggested replies, emails, forms and websites. Before, mostly Ask AI and your agents did. Name a file in a prompt and AI finds it.
+- **Every note, link, file and repository has a tag.** Pick it in the { } menu of an AI step, and AI goes by exactly that. They are made by themselves, and all of them stand under Settings, Custom values. A new title does not break an automation.
+- Code is only looked at by Ask AI, your agents and AI research, or where you put its tag. A message to a person cannot hold such a tag, and an automation says so before you turn it on.
+- An AI step of an automation can go without all this: More options, "Give it your business knowledge".
+
+**Automations**
+- **Make the panel beside the steps wider:** drag its edge. It keeps its width, one for emails and one for everything else.
+
+## 1.4.0
+
+**Websites**
+- **Build a website without code.** Say what your business does, pick a look, and you have a finished one with your name, number and services in it. With an AI connected the texts are yours too.
+- **Click what you see and change it.** 80 ready-made sections, layouts for 9 kinds of business, colors and fonts for everything at once. It is saved by itself, on a phone it fits by itself, and every step can be undone.
+- **A code view** for everybody who wants to write it themselves, with every page and file. Bring in a website you have as a folder or a ZIP, and take yours away the same way.
+- **AI can do all of it.** Click a section and say what should change, or ask Ask AI for a page. How it was before is kept.
+- **Online with one click,** in your own Cloudflare account. It is free, however many people come. Before that it says what is missing, and takes you there. A price, a review or opening hours you did not fill in yet are never shown to visitors.
+- **Visitors:** how many, from where, on which page, and who called, wrote or booked. Without cookies, so there is no notice to click away.
+- Older versions, one for each day you work on it, copies, 301 redirects, header and footer tracking code, Google Analytics, Tag Manager and the Meta Pixel.
+- Code from another service, such as reviews, payments or reservations, has a place of its own.
+- **Offline is not an error.** On your own domain visitors then read "We will be back soon", with how to reach you.
+- Your website chat and your booking calendar work on it.
+
+**Forms**
+- **Forms, surveys and quizzes,** with 16 ready-made ones, or described in a sentence. Several steps, questions that only show when they matter, files, and quizzes that find a result by points or by what people picked most.
+- Put one on your website, open it with a button, send its link, or paste one line of code into any other website.
+- **Whoever sends one becomes a contact.** The answers stand on their page, their own fields are filled in, and you can add tags or an opportunity.
+- **A new start for automations:** "Form filled in", for one form, one result or a score.
+- **An email for each answer,** next to the notification, once your mailbox is connected.
+- See how many people opened it, where they stopped and what they chose. All answers as a file.
+
+**Domains**
+- **Buy a domain without leaving Homou.** It belongs to your own Cloudflare account, and you see the price of every year before you click. Only an owner can buy.
+- Use a domain you have. Your DNS records are copied first, so your email goes on.
+- Send a whole domain on to another address.
+- If you connected Cloudflare before this update, domains need a few more permissions. Homou shows which ones.
+
+**Texting approval**
+- **Check any website the way phone companies do** before they let you text people in the US: the privacy policy, the terms, the boxes on your forms and more. On a website you built here most of it is put right with one click. For any other you get the words to copy.
+- The check is also where you register for texting.
+
+**Conversations**
+- **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
 
 ## 1.3.0
 

@@ -18,6 +18,7 @@ import { fileSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { addFiles, dropFile } from './add-files'
 import { setDraft, useChatModel, useDraft } from './store'
+import { Tuning, TuningTag } from './tuning'
 import { useDictation } from './use-dictation'
 
 type Props = {
@@ -72,12 +73,12 @@ export function Composer({ threadId, running, onSend, onStop, about, onAbout, on
         <input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e => { addFiles(threadId, [...e.target.files ?? []]); e.target.value = '' }} />
         <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground" aria-label="Add files" title="Add pictures, PDF, Word, CSV or text files" onClick={() => picker.current?.click()}><Paperclip /></Button>
         {about ? (
-          <span className="flex h-7 min-w-14 items-center gap-1.5 rounded-md bg-muted pr-0.5 pl-2 text-xs text-muted-foreground" title={`AI can see what is on your screen: ${about}`}>
+          <span className="flex h-7 min-w-14 shrink-[9999] items-center gap-1.5 rounded-md bg-muted pr-0.5 pl-2 text-xs text-muted-foreground" title={`AI can see what is on your screen: ${about}`}>
             <Eye className="size-3.5 shrink-0" /><span className="truncate">{about}</span>
             <Button type="button" variant="ghost" size="icon-xs" className="size-5 shrink-0" aria-label={`Leave out what is on screen: ${about}`} title="Leave out what is on screen" onClick={() => onAbout?.(false)}><X /></Button>
           </span>
         ) : about === null && <Button type="button" variant="ghost" size="xs" className="min-w-0 font-normal text-muted-foreground" title="Let AI see what is on your screen" onClick={() => onAbout?.(true)}><Eye /><span className="truncate">Add screen</span></Button>}
-        <ModelPicker look="quiet" value={model} onChange={setModel} follows={['smart']} className={cn('ml-auto', talk.since && 'shrink')} />
+        <ModelPicker look="quiet" value={model} onChange={setModel} follows={['smart']} tag={now && <TuningTag model={now} />} more={now && <Tuning model={now} />} className={cn('ml-auto has-data-tuned:shrink', talk.since && 'shrink')} />
         {talk.since && <span className="flex shrink-0 items-center gap-1.5 pl-1"><span className="size-2 animate-pulse rounded-full bg-destructive" /><span role="status" className="sr-only">Listening</span><Timer since={talk.since} /></span>}
         <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground" disabled={talk.busy || talk.unsure} aria-label={talk.since ? 'Stop dictating' : 'Dictate'} title={talk.busy ? 'One moment' : talk.since ? 'Stop dictating' : `Dictate${talk.by ? `. ${talk.by} writes it down` : ''}`} onClick={() => { if (talk.since) talk.stop(); else talk.start() }}>{talk.busy ? <Spinner /> : talk.since ? <Square className="size-3 fill-current" /> : <Mic />}</Button>
         {running ? <Button type="button" size="icon-sm" variant="outline" className="shrink-0 rounded-lg" aria-label="Stop" title="Stop" disabled={running === 'starting'} onClick={onStop}><Square className="size-3 fill-current" /></Button>

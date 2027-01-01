@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronRight, ListChecks, ListPlus, Mail, Plus, X } from 'lucide-react'
 import { useId, useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { MailboxView } from '@shared/campaigns'
+import { cardLink } from '@shared/connections'
 import { GoogleLogo } from '@/components/app/brand-logo'
 import { EmptyState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
@@ -23,6 +25,7 @@ import { putBack, queryClient as qc, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { LIST, patchMailbox, useAsking } from './data'
 import { Chip, tagsOf } from './mailbox-parts'
+import { UpdateLogin } from './mail-login'
 import { MailboxSheet, ManySheet, SignInAgain } from './mailbox-sheet'
 import { DOT, offText, stateOf } from './mailbox-state'
 import { Protection } from './protection'
@@ -66,12 +69,12 @@ export function MailboxesTab() {
           </>
         ) : (
           <>
-            <p className="min-w-56 flex-1 text-pretty text-muted-foreground">{!mailboxes.length ? 'Automations send from your own Google mailboxes, one email at a time.' : today?.text ?? '\u00a0'}</p>
-            {app.ready && !guide && !none && (
+            <p className="min-w-56 flex-1 text-pretty text-muted-foreground">{!mailboxes.length ? 'Automations send from your own mailboxes, one email at a time.' : today?.text ?? '\u00a0'}</p>
+            {(app.ready || mailboxes.length > 0) && !guide && !none && (
               <div className="flex flex-wrap gap-2">
                 {admin && mailboxes.filter(may).length > 1 && <Button size="sm" variant="ghost" className="max-sm:px-2 max-sm:[&_svg]:hidden" onClick={() => setPicked([])}><ListChecks />Edit several</Button>}
-                {admin && !closed && <Button size="sm" variant="ghost" className="max-sm:px-2 max-sm:[&_svg]:hidden" onClick={() => setPasting(true)}><ListPlus />Paste a list</Button>}
-                <Button size="sm" variant={done || missing ? 'outline' : 'default'} onClick={add}><Plus />{admin ? 'Add mailbox' : 'Add yours'}</Button>
+                {admin && app.ready && !closed && <Button size="sm" variant="ghost" className="max-sm:px-2 max-sm:[&_svg]:hidden" onClick={() => setPasting(true)}><ListPlus />Paste a list</Button>}
+                {app.ready && <Button size="sm" variant={done || missing ? 'outline' : 'default'} onClick={add}><Plus />{admin ? 'Add mailbox' : 'Add yours'}</Button>}
               </div>
             )}
           </>
@@ -79,7 +82,7 @@ export function MailboxesTab() {
       </div>
 
       {!owner && (!app.ready || closed) && <p className="rounded-lg border px-4 py-3 text-pretty text-muted-foreground">{app.ready ? `The Google app of this CRM only lets in the account that made it. Ask ${boss} for one that lets everyone in.` : `Google has to be set up first. ${boss} does that once, for everybody, under Settings, Connections.`}</p>}
-      {owner && !app.ready && mailboxes.length > 0 && !making && <NewSecret app={app} onReplace={() => setMaking(true)} />}
+      {owner && !app.ready && mailboxes.some(m => m.provider === 'google') && !making && <NewSecret app={app} onReplace={() => setMaking(true)} />}
       <SignInStatus next={next} />
       <AskWhose boxes={asking} />
       {guide && (
@@ -101,6 +104,7 @@ export function MailboxesTab() {
         </EmptyState>
       )}
 
+      {owner && !making && <p className="text-[13px] text-pretty text-muted-foreground">Not at Google? Connect <Link to={cardLink('smtp')} className="text-foreground underline underline-offset-4">Proton, Fastmail, Zoho or any mail server</Link>, or <Link to={cardLink('resend')} className="text-foreground underline underline-offset-4">Resend</Link>.</p>}
       {!none && admin && <Protection />}
 
       <div className="max-w-2xl space-y-2 text-[13px] text-pretty text-muted-foreground">
@@ -150,14 +154,14 @@ function List({ mailboxes, wanted, picked, onPick, onOpen, onAllow, canAdd }: Pi
       {mailboxes.length > 0 && <div className={cn(COLUMNS, 'px-3 pb-2 text-xs text-muted-foreground @max-3xl:hidden')}><span title="Automations send from it">{picked ? '' : 'On'}</span><span>Address</span><span>Today</span><span className="text-right">Sent, 30 days</span><span className="text-right" title="Last 30 days">Replied</span><span className="text-right" title="Last 30 days">Bounced</span></div>}
       <div className="space-y-4">
         {domains.map(domain => {
-          const mine = mailboxes.filter(m => domainOf(m.email) === domain), works = mine.some(m => m.connected && m.fix !== 'sign_in')
+          const mine = mailboxes.filter(m => domainOf(m.email) === domain), works = mine.some(m => m.connected && m.fix !== 'sign_in' && m.fix !== 'credentials'), atGoogle = !mine.some(m => m.provider !== 'google')
           return (
             <section key={domain} aria-label={domain}>
               {grouped && (
                 <div className="flex min-h-7 items-center gap-2 px-3 pb-1.5 text-[13px]">
                   <h3 className="truncate font-medium" title={domain}>{domain}</h3>
                   {works ? <span className="flex shrink-0 items-center gap-1 text-muted-foreground"><Check className="size-3.5 text-success" />Sign-in works</span> : !mine.length && <span className="shrink-0 text-muted-foreground">Not tried yet</span>}
-                  {!works && !isPersonal(domain) && <Button size="xs" variant="ghost" className="-my-1 ml-auto text-muted-foreground" title="For when Google blocks your app there" onClick={() => onAllow(domain)}>Blocked by Google?</Button>}
+                  {!works && atGoogle && !isPersonal(domain) && <Button size="xs" variant="ghost" className="-my-1 ml-auto text-muted-foreground" title="For when Google blocks your app there" onClick={() => onAllow(domain)}>Blocked by Google?</Button>}
                 </div>
               )}
               <ul className="divide-y rounded-lg border">
@@ -188,6 +192,7 @@ function Row({ mailbox: m, picked, onPick, onOpen }: Picking & { mailbox: Mailbo
         <p className="flex min-w-0 items-center gap-2">{!may ? <span title={m.email} className="truncate font-medium">{m.email}</span> : <button type="button" onClick={() => (picked ? onPick(m.id) : onOpen(m.id))} tabIndex={picked ? -1 : undefined} title={m.email} className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset">{m.email}</button>}<Whose account={m} />{m.main && <span className="shrink-0 rounded-md bg-muted px-1.5 text-xs leading-5 text-muted-foreground" title="Everyday email to someone new goes out from here">Main</span>}{m.tags.length > 0 && <span className="flex min-w-0 shrink-[99] items-center gap-1.5 @max-3xl:hidden" title={m.tags.join(', ')}>{m.tags.slice(0, 2).map(t => <Chip key={t}>{t}</Chip>)}{m.tags.length > 2 && <span className="shrink-0 text-xs text-muted-foreground">+{m.tags.length - 2}</span>}</span>}</p>
         <p className="flex min-w-0 items-start gap-1.5 text-[13px] text-muted-foreground" title={text}><span aria-hidden className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', DOT[tone])} /><span className="line-clamp-2 text-pretty">{text}</span></p>
         {may && <SignInAgain mailbox={m} size="xs" className="relative z-10 mt-1.5 ml-3" />}
+        {may && m.fix === 'credentials' && <div className="relative z-10 mt-1.5 ml-3"><UpdateLogin id={m.id} size="xs" /></div>}
       </div>
       <Today mailbox={m} />
       <span className={cn('text-right tabular-nums @max-3xl:hidden', !sent && 'text-muted-foreground')}>{sent.toLocaleString()}</span>

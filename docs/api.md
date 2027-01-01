@@ -74,7 +74,7 @@ Live topics: `workflows` for automations, their people and the never-email list,
 **With a team** there are `TEAM_STEPS` (assign, followers), `TEAM_TRIGGERS` (assigned_changed, teammate_answered) and `TEAM_FIELDS` in `shared/workflows.ts`. Of these, alone there is what says whose something is: assign, assigned_changed, and whom a new task or opportunity is for. `fieldsOf(def, team)` gives the settings of a step, for the screen and for AI. `PATCH /workflows/:id` takes `openedAt` with `graph` and answers 409 `stale`. 403 `no_right` when a member has it send from somebody else's own mailbox or number.
 
 ### AI research (`server/ai/research.ts`, `server/workflows/steps.ts`)
-The step `ai_research`. `config`: `prompt` (what to find out) and `output` (what to give back), both with merge tags, `accounts` (ids of accounts it may use), `goOn` (missing counts as true), `depth` (`quick`, `normal` when left out, `thorough`) and `model` (`fast` when left out, and it has to be able to use tools). It gives `{{steps.ai_research_1.text}}`, which reaches a later AI step fenced as outside text.
+The step `ai_research`. `config`: `prompt` (what to find out) and `output` (what to give back), both with merge tags, `accounts` (ids of accounts it may use), `goOn` and `includeKnowledge` (missing counts as true), `depth` (`quick`, `normal` when left out, `thorough`) and `model` (`fast` when left out, and it has to be able to use tools). It gives `{{steps.ai_research_1.text}}`, which reaches a later AI step fenced as outside text.
 
 | `depth` | Searches | Public pages | Pages of accounts, scrolling counted |
 |---|---|---|---|
@@ -108,6 +108,8 @@ With a team the first two say "the owner's computer" and "an owner". A computer 
 |---|---|
 | `GET /blocklist`, `POST /blocklist` `{ values?: string[], digests?: string[], digest?: string, reason?, sticky? }`, `DELETE /blocklist/:id` | `Blocked[]`: addresses, whole domains, and SHA-256 digests that nothing automatic writes to. `reason` may also be `competitor_conflict`. When `sticky` is true, every send (even manual or approved) is stopped and `DELETE` answers 403 |
 
+An entry that came as a digest has the value `sha256:<digest>`, and the screen calls it "Hidden address or domain". The digest is made of the address or domain in small letters without spaces around it. A permanent entry also stays when an automation goes from practice to real. To put an entry back, send its `reason` along.
+
 `blockedAs(address)` says whether an address is on the list. `neverEmail(contactId, address)` is what `sendMessage` asks for everything the owner did not write or approve (409 `never_email`), copies included: whoever wrote or booked in the last 24 hours may get an answer, but never after they unsubscribed. An agent asks first. Automations pass everyone on the list over, also those, and "Message many" leaves them out (`blocked` in its check).
 
 ## AI (`server/routes/ai.ts`)
@@ -129,7 +131,7 @@ With a team the first two say "the owner's computer" and "an owner". A computer 
 | `GET /ai/runs/:id` | `AiRunView` |
 | `POST /ai/runs/:id/stop` | `{ ok: true }` |
 | `GET /ai/approvals?status=pending` | `ApprovalView[]` |
-| `POST /ai/approvals` `{ tool, input, summary?, contactId?, askedId? }` | `ApprovalView` (201). Stages a pending request for a person to approve without running the action |
+| `POST /ai/approvals` `{ tool, input, contactId?, askedId? }` | `ApprovalView` (201). Puts a tool of Ask AI under For review without running it. `title` is what the CRM will do, worked out from `input`, and while it waits it is worked out again each time somebody looks |
 | `GET /ai/approvals/count` | `{ count }` pending |
 | `GET /ai/approvals/:id` | `ApprovalView` |
 | `PATCH /ai/approvals/:id` `{ args }` | `ApprovalView`. Edit before approving; checked against the tool's schema |
@@ -354,17 +356,19 @@ More than 25 at once need the right `bulk`.
 | `DELETE /fields/:id` | `{ usedBy }`. What was filled in is kept |
 
 ## Mailboxes (`server/routes/mailboxes.ts`)
-Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
+Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail, or one at another mail server or Resend (`provider`). `config` has the servers of the second kind and never a password. `readsMail`: what people write to it comes in. At Cloudflare one at a mail server is not `connected`, and `problem` says why. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
 
 | Route | Returns |
 |---|---|
 | `GET /mailboxes` | `MailboxView[]`, main first |
 | `PATCH /mailboxes/:id` `{ name?, signature?, paused?, dailyLimit?, rampUp?, rampStart?, rampStep?, gapMin?, gapExtra?, tags?, replyTo?, skipWords?, knownOnly?, importDays?: 0 \| 30, main?: true, syncMail?, newContactsFromMail?, syncCalendar? }` | `MailboxView`. `paused` is only about automations: writing by hand, incoming email and the calendar go on. `paused: false` also ends a rest and forgives what came back before. `newContactsFromMail` and `knownOnly` are the two answers to whose emails come in, and either one ends `asksWhose`. 409 `sign_in` when Google was never asked for its calendar |
+| `POST /mailboxes/connect` `{ provider: 'smtp' \| 'resend', email, name?, smtp?, smtpPass?, imap?, imapPass?, apiKey?, webhookSecret? }` | `MailboxView`. `smtp` and `imap` are `{ host, port, secure, user }`, `imap` also has `mailbox`, the folder. Tries it first and saves nothing when it fails. 409 when the address is connected already |
+| `PATCH /mailboxes/:id/credentials`, the same without `provider` and `email` | `MailboxView`. What is left out stays as it is. Another server needs its password again, also when its name came in from Supabase. `imap: null`: it only sends. An empty `webhookSecret`: replies stop coming in from Resend |
 | `PATCH /mailboxes` `{ ids, patch }` | `MailboxView[]`, all of them. The same change for many. `patch` takes `addTags` and `removeTags` instead of `tags` |
 | `GET /mailboxes/today` | `{ text }`: what holds emails to lists back today, in a sentence or two |
 | `GET /mailboxes/protection`, `PATCH /mailboxes/protection` `{ bounceLimit?, bounceAfter?, perCompany?, firstPlain?, defaults? }` | `Protection`. Counts for every automation and mailbox. `defaults` is what a new list of people starts with, with `windows` for the sending hours |
 | `POST /mailboxes/:id/inbox-check` `{ workflowId, stepId, wordingId }` | `MailboxView`. Sends that email for real to the owner's other mailboxes. Where each landed comes into `inboxCheck` by itself. 429 after 3 on a day. Counted nowhere |
-| `POST /mailboxes/:id/check` | `MailboxView` after looking up SPF, DKIM, DMARC and MX |
+| `POST /mailboxes/:id/check` | `MailboxView` after looking up SPF, DKIM, DMARC and MX and signing in |
 | `DELETE /mailboxes/:id?deleteMail=true` | `{ ok: true }`. Signs out at Google. Its numbers stay |
 | `GET /mailboxes/:id/mail` | `{ count }` of emails here that came from it, which `deleteMail` takes out |
 | `GET /mailboxes/wanted`, `PUT /mailboxes/wanted` `{ emails }` | `string[]` addresses that still have to be connected |
@@ -386,7 +390,7 @@ Someone who is not here yet becomes a contact of the type `other` with the sourc
 | `GET /conversations/:id` | also `stranger`: got in touch by themselves, and nobody has said yet who it is |
 | `POST /conversations/:id/keep` `{ as: 'lead' \| 'other' }` | `{ ok }`. The bar for new people goes |
 | `POST /conversations/:id/not-a-contact`, `DELETE` takes it back | `{ ok }`. Out of sight at once, removed after 10 seconds. They are among what was deleted, and what they write stays out until you bring them back |
-| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written |
+| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written, from the mailboxes at Google |
 | `POST /conversations/left-out/person` `{ id }` | `{ conversationId }`. Brings in everything from that address that was left out, and whatever comes next, under the name on the list unless it clearly is a company's |
 | `GET /messages?contactId=` | also what others here wrote in the same email threads, with `writer`. `listMessages` without `threads` leaves those out, which is what AI and automations read. `openedAt`: when somebody first opened an email of ours that tracks opens, and `lastOpened` of a conversation in a list says so of the last thing said |
 
@@ -452,6 +456,106 @@ The public page serves each type at `/b/<slug>`. `/b/<slug>/embed.js?theme=light
 
 Merge tag: `{{booking.<slug>}}` is that calendar's link, ready to paste into any message.
 
+## Websites (`server/routes/sites.ts`, `server/services/sites.ts`, screens in `web/src/features/sites/`)
+Types in `shared/sites.ts`, zod schemas next to the services. A page is HTML with Tailwind classes, and nothing else. The visual editor, the code view and AI all change the same HTML, and it can be taken away as a ZIP at any time. Setting up needs the right `setup`, looking is for everybody.
+
+- `sites` has the look, the header, the footer and the settings, `site_pages` a page each, `site_files` any other file by its path (text in the row, everything else through `files`), `site_versions` whole copies (`SiteContent`), the newest 30.
+- What the editor and AI rely on: `site.header` is one `<header data-part="header">`, the footer the same, and a page is a list of `<section data-section="<key>" data-look="plain|soft|brand|dark">`. Any other HTML may stand there too and is left as it is. `data-slot` names what a section holds, so its content can go from one layout into another (`shared/site-kit/pour.ts`). A section that is added speaks about this business: `speak.ts` pours in what the website already says, else the `trade` and the `offers` in its settings.
+- What is only a place to fill in, such as "$00" or "Add a real review", never goes online. `shared/site-kit/unfilled.ts` is the one place that knows them: the editor marks them with it, and `buildSite` leaves them out.
+- Colors only through classes such as `bg-primary` and `text-muted-foreground`. `data-look` changes what they mean inside a section. `shared/site-kit/theme.ts` has palettes, fonts and `themeCss(theme)`, `css.ts` compiles Tailwind in the browser and on the server.
+- Written empty and filled when the page is made: `data-homou="form|booking|menu|map|video|privacy|terms"`, `data-fact="phone|email|address|name|legal|year"`, `data-icon="<name>"`, and pictures with `data-stand-in`.
+- Links: `/about`, `#section`, `#form-<id>` opens a form over the page, `#chat` the chat, `#cookies` the cookie notice.
+
+| Route | Returns |
+|---|---|
+| `GET /sites` | `SiteRow[]`, last changed first |
+| `POST /sites` `{ name?, template?, theme? }` | `SiteView`. `template` is a key from the library, left out it is `blank` |
+| `GET /sites/library` | `{ sections, templates }` with their icons drawn |
+| `GET /sites/icons?q=&limit=`, `?names=a,b` | `{ name, body }[]`, the inside of each SVG |
+| `GET /sites/fonts/:key.woff2`, `GET /sites/pic/:name.svg?brand=&accent=...` | a font, an example picture in the colors of the website |
+| `GET /sites/:id`, `PATCH /sites/:id` `{ name?, theme?, header?, footer?, settings? }` | `SiteView`. Settings that are left out stay |
+| `DELETE /sites/:id`, `POST /sites/:id/back` | Gone, and back again for 30 days. One that is online is taken offline first |
+| `POST /sites/:id/copy` | `SiteView` |
+| `POST /sites/:id/pages` `{ name, path?, html?, from?, kind?, settings? }` | `SitePage`. `from` copies a page, `kind` is `privacy`, `terms` or left out |
+| `PATCH /sites/:id/pages/:pageId` `{ name?, path?, html?, settings?, openedAt? }` | `SitePage`. Another path changes the links to it everywhere and leaves a forwarding behind. 409 `stale` with `data.page` when the HTML was changed since `openedAt` |
+| `DELETE /sites/:id/pages/:pageId`, `POST /sites/:id/pages/order` `{ ids }` | `{ ok }` |
+| `POST /sites/:id/pages/back` `{ page }` | `SitePage`: a deleted page as it was, with its id, for Undo |
+| `GET/PUT/DELETE /sites/:id/file?path=`, `POST /sites/:id/file/move` `{ from, to }` | A code file: `{ path, text }`, `SiteFile` |
+| `POST /sites/:id/upload?path=&name=` (raw) | `SiteFile`. Without a path it gets one below `/media/` and never takes the place of another |
+| `GET /sites/:id/media/*` | The bytes of a file, for the editor |
+| `POST /sites/:id/import` (raw ZIP), `GET /sites/:id/export` | `SiteView`, a ZIP of the finished website |
+| `GET/POST /sites/:id/versions` `{ name? }`, `POST /sites/:id/versions/:versionId/restore` | `SiteVersion[]`, `SiteVersion`, `SiteView`. Going back keeps what is there as a version first, and addresses that are online go on leading to their page |
+| `POST /sites/:id/embed` `{ kind, attrs }` | `{ html }` of a form, a menu and so on, for the editor |
+| `GET /sites/:id/fillers` | `{ form, calendar }`: which ones a new section gets on this website |
+| `POST /sites/:id/preview` `{ versionId?, small? }` | `{ url, versionId }`, see below. With a version, how the website was then. `small` is for the little pictures in the list, without scripts |
+| `GET /sites/:id/check` | `CheckItem[]`: what is left to do. `stop` keeps it from going online, `warn` does not, and `info` says what is not shown yet because nobody filled it in |
+| `POST /sites/:id/publish` `{ name? }` | `SiteView`. 409 `not_ready` with the item in `data`. `name` is the first part of the free address, 409 `name_taken` when it is in use. A form in it that was never online goes online too, one that was taken offline by hand does not |
+| `POST /sites/:id/offline` | `SiteView`. With a domain it then shows "We will be back soon" and how to reach the business. Without one the address is gone |
+| `GET /sites/:id/stats?from=&to=` | `SiteStats`. Left out, the last 30 days. Goes back 13 months |
+| `POST /sites/write` `SiteWish` | `SiteView`: a whole website from a few answers. Without an AI a template with the details filled in. `said` tells what could not be written |
+| `POST /sites/:id/write` `{ pageId, html, ask, whole? }` | `{ html, said }`. AI changes a section or a page. Nothing is saved |
+| `POST /sites/scan` `{ url }`, `GET /sites/scan`, `POST /sites/:id/scan` | `TextingScan`: what phone companies would turn down before a business may text people in the US |
+| `POST /sites/:id/scan/fix` `{ key }` | `SiteView`. `all` fixes everything that can be fixed here, after a version of how it was |
+
+**The preview** is at `/site-preview/<token>/`, outside `/api`: the finished website as it was saved, with its scripts. The token is sealed, names one website and maybe a version, and works for twelve hours, because a page in a sandbox sends no sign-in along. The answer has a sandbox of its own, so nothing on it can reach the CRM. A script of the website comes as JavaScript only when the sandbox asks for it. Everybody else, the CRM's own page included, gets it as plain text.
+
+`server/services/site-build.ts` exports `buildSite(content, opts): Map<path, SiteAsset>`, the same for the preview, the ZIP and the internet: a file for each page, `/_homou/site.css`, `/_homou/site.js`, the fonts, `/sitemap.xml`, `/robots.txt` and `/404.html`. Everything can be read without JavaScript. `tidyHtml(html)` draws the icons and changes nothing else, `compactHtml(html)` takes the drawings out for AI.
+
+`server/services/sites.ts`: `listSites`, `getSite`, `siteOf`, `contentOf`, `hashOf`, `facts()` (the details of the business as they stand on a website), `saveVersion(id, why, name?)`, `versionOf`, `setLive`. `server/services/site-publish.ts`: `publishSite`, `takeOffline`, `refreshLive(id?)`, which sends the version that is online once more when a phone number, a form or a domain changed, and never the draft. `server/services/site-stats.ts`: `siteStats`, `formCounts`. `server/services/site-writer.ts`: `writeSite`, `startSite` (the part without AI), `rewrite`. `server/services/site-scan.ts`: `scanUrl`, `scanSite`, `fixScan`, `lastScan`. It shares its rules with `POST /widget/check` and the registration.
+
+AI has its tools in `server/ai/tools-sites.ts`. Agents only look. Putting something online, taking it offline, and code that runs on a page always wait for a yes. No tool buys or connects a domain.
+
+**On the internet**
+| Address | What it is |
+|---|---|
+| any page or file | a static file of the Worker of this website (`cloud/site.ts`). No code runs |
+| a path without a file | forwards of old addresses, else the 404 page |
+| `/_homou/here` | a mark of what is online. Publishing waits for it |
+| `/_homou/f/...`, `/_homou/v` | forms and visits, passed on to the public page with proof of which website it was |
+| `/_homou/b/...`, `/join`, `/privacy` and the rest below `/_homou/` | sent on to the same address at the public page |
+| `POST /v` at the public page | visits, a few together. What comes of it is counted in its database and read with `GET /sync/stats` |
+
+## Domains (`server/routes/domains.ts`, `server/services/domains.ts`)
+Types in `shared/domains.ts`. Everybody may look, admins connect one, and only the owner buys. What to watch out for at Cloudflare is in `docs/SERVICES.md`.
+
+| Route | Returns |
+|---|---|
+| `GET /domains` | `DomainsView`: all of them, what the token of Cloudflare may do (`rights`), and where to add a card |
+| `GET /domains/search?q=`, `POST /domains/check` `{ names }` | `DomainOffer[]` with the price of the first year and of every year after it, in cents |
+| `GET /domains/person` | `DomainPerson`: whom it will belong to, filled in from the business |
+| `POST /domains/buy` `DomainOrder` | `DomainRow`. 409 `price_changed` when it costs something else than what was shown. An agent or an automation is refused here as well |
+| `POST /domains` `{ host }` | `DomainRow` of one that was bought elsewhere, with the nameservers to enter there |
+| `PATCH /domains/:id` `{ use?, www?, autoRenew?, replace? }` | `DomainRow`. `use` is a website, a forwarding, or nothing. `replace` deletes the DNS records that are in the way (`inUse`) |
+| `POST /domains/:id/look` | `DomainRow`, asked anew |
+| `DELETE /domains/:id` | `{ ok }`. Takes it off and forgets it here. At Cloudflare it stays |
+
+`hostsOf(siteId)` are the addresses of a website, the main one first. `forwards()` goes to the public page, which sends visitors on. `state` of a domain goes from `buying`, `confirm_email`, `nameservers` and `certificate` to `on`, and the CRM looks again by itself.
+
+## Forms (`server/routes/forms.ts`, `server/services/forms.ts`, `shared/form-kit/`)
+Forms, surveys and quizzes are one thing with a `kind`. Types in `shared/forms.ts`. `content` is the draft and `live.content` what is online. Building needs the right `setup`, deleting an answer `delete`, and the file `export`.
+
+| Route | Returns |
+|---|---|
+| `GET /forms`, `GET /forms/templates` | `FormRow[]`, `FormTemplate[]` |
+| `POST /forms` `{ kind, template?, name? }` | `FormView` |
+| `GET /forms/:id`, `PATCH /forms/:id` `{ name?, content?, settings? }` | `FormView`. Settings count at once, `content` once it is put online. `saveTo: 'new'` on a question makes a field for it |
+| `POST /forms/:id/publish`, `POST /forms/:id/offline` | `FormView`. 409 `not_ready` with the question in `data`, also while a quiz still has the words a result starts with |
+| `DELETE /forms/:id`, `POST /forms/:id/back`, `POST /forms/:id/copy` | `{ ok }`, `FormView` |
+| `GET /forms/:id/preview?theme=&show=` | The draft as a page in a sandbox. Nothing is sent |
+| `GET /forms/:id/answers?search=&skip=` | `{ rows: FormAnswerRow[], total }`, 50 at a time |
+| `GET /forms/:id/answers.csv` | All of them. In a team it stands in the log who took them |
+| `DELETE /forms/:id/answers/:answerId` | `{ ok }` |
+| `GET /forms/:id/stats?range=` | `FormStats`: seen, started, sent, how far people got, and what they chose |
+| `POST /forms/write` `{ ask, kind }` | `FormView`. AI makes a form from a sentence |
+
+At the public page, and the same below `/_homou` on a website: `/f/<id>` is the form on a page of its own, `/f/<id>/embed.js` puts it into any website, `/f/<id>/popup.js` opens it over one, `GET /f/<id>/start` gives out a ticket, `POST /f/<id>` takes the answers (JSON, or a plain form without scripts), `POST /f/<id>/file` a file in pieces, which wait there until the CRM took them.
+
+- `shared/form-kit/rules.ts` is asked by the browser, by the Worker and by the CRM: `wayOf` (which steps somebody gets), `scoreOf`, `endFor`, `checkAnswers`, `formProblems`. A quiz finds its result by points, or with `by: 'picks'` by the result most answers belong to (`option.end`). `render.ts` has `formHtml` and `FORM_CSS`, `script.ts` one function that runs everywhere.
+- `takeForm` brings an answer in: the contact, found by email or phone, with only empty fields filled in, then files, consent (`how: 'form'`), tags, an opportunity, a line in the bell, an email to the owner (`settings.email`, on by itself once a mailbox is connected) and `emit('form.submitted')`, which starts the trigger `form_submitted`. Later steps read `{{form.answers}}`, `form.name`, `form.result`, `form.score` and `form.page`.
+- Without an email and a phone there is no contact, only an answer. Those are for whoever sees everything, and their files are in the folder "Form answers".
+- An answer belongs to its contact. It goes along when two become one, and is gone when they are deleted for good.
+- `formDoc(id)` is what goes to the public page, `draftDoc(id)` the same of the draft.
+
 ## Dashboards (`server/routes/dashboards.ts`)
 The saved choice `report_mail` holds the ids of the pages somebody gets by email when their Monday begins, with the numbers of the week before (`mailReports` in `services/notices.ts`). Everybody chooses for themselves, and only what they see is counted.
 
@@ -495,7 +599,11 @@ Fields and numbers for automations, all in `server/services/metric-sources.ts`:
 
 A public repository needs no connection: `repo` is `owner/name` or any address on github.com. Of a link with the pages below it, only the newest version and the main language of a page are read. A Google Docs, Sheets or Slides link is read as text when everyone with the link may see it. `error` on a source that is `ready` is a note for the owner, not a failure.
 
-`server/services/knowledge.ts` exports `companyKnowledge()`, `agentKnowledge(agentId)` (text for the prompt), `knowledgeFor(question)` (the same for a prompt without tools) and `searchKnowledge(query, { agentId?, companyOnly?, only?: 'text' | 'code', limit? })`.
+`server/services/knowledge.ts` exports `companyKnowledge()`, `agentKnowledge(agentId)` (text for the prompt), `knowledgeFor(...questions)` (the same for a prompt without tools: `notes` and what was `found`), `taggedKnowledge(key, question)` (one source by its tag) and `searchKnowledge(query, { agentId?, companyOnly?, only?: 'text' | 'code', sourceId?, limit? })`.
+
+**Every AI call knows what the company knows.** `askText` and `askJson` add it by themselves: the short notes, and what fits the last 1,000 characters of the prompt from the longer notes, pages and files. `knowledge: [...]` gives other questions to look for, `knowledge: false` leaves it out. That is only for work on a text that is already there, such as taking an email apart or naming a chat. Agents, Ask AI and AI research look things up themselves with `search_knowledge` and `search_code`. A step of an automation leaves it out with `includeKnowledge: false`, and missing counts as true.
+
+**Every source has a tag**, `{{knowledge.<key>}}`, with the key from its title. `tagKeys` of a `KnowledgeView` has all of them, the newest last. A new title adds one, and the older ones go on working. A source without stored keys gets one worked out when it is read, so no record changes with an update. The tags are filled in `renderPrompt` and nowhere else: a source of up to 30,000 characters goes in whole, a longer one with the parts that fit the text around the tag. In a message to a person they stay blank, and `deletedThings` says so before the automation is turned on.
 
 ## Find leads (`server/routes/leads.ts`)
 Types are in `shared/leads.ts`.
@@ -576,7 +684,7 @@ A link with `target="_blank"` to an address under `/api` opens in a small window
 ## Ask AI additions (`server/routes/ai.ts`)
 | Route | Returns |
 |---|---|
-| `POST /ai/chat` also takes `model?` (a `ModelChoice`), `fileIds?: string[]`, `replaces?` (the last question, which this one takes the place of) | as before, plus the event `open` `{ path }` when AI takes the owner to a screen |
+| `POST /ai/chat` also takes `model?` (a `ModelChoice`), `fileIds?: string[]`, `replaces?` (the last question, which this one takes the place of), `effort?` (`low`, `medium`, `high`, `xhigh`) and `rush?` (faster, for twice the price) for models that have them in `GET /ai/models` | as before, plus the event `open` `{ path }` when AI takes the owner to a screen |
 | `GET /ai/threads?search=` | `{ id, title, pinned, updatedAt }[]` |
 | `PATCH /ai/threads/:id` `{ title?, pinned? }`, `DELETE /ai/threads/:id` | `{ ok: true }` |
 | `POST /ai/threads/:id/restore` | `{ ok: true }`. Undo for a delete, for 10 minutes |
@@ -621,7 +729,7 @@ What to know when you change something:
 
 | Route | Returns |
 |---|---|
-| `GET /connections` | what is connected, for every screen that needs to know |
+| `GET /connections` | what is connected, for every screen that needs to know. `google.connected` and `google.email` are the mailbox that email goes out from, also one that is not at Google |
 | `GET /connections/cards` | `ConnectionCard[]`, in the order of `TOPICS`. Topic `connections`, which `changed()` adds to everything that can change a card. From what is known already, nobody is asked. A `problem` shows as a bar above every screen (`connection-banner.tsx`), unless it is `quiet`: it passes by itself, or was never set up. A new one only has to be returned from `NOW` in `connection-tests.ts` |
 | `GET /connections/needs` | `NeedStates`: `on`, `soon` or `off` for everything in `shared/needs.ts`. Topic `needs`, which only changes when one of them does |
 | `POST /connections/:key/test` `{ kind?, account?, phone? }` | the cards, at once. How it goes shows up in `test`, step by step. `kind`: `check` is free. `text` and `call` go to the owner's own phone and cost money, so only a button with the price on it may ask for them |
@@ -722,12 +830,13 @@ In front of every route, so no service has to think of it. Two ports: `home` (47
 2. `401 signed_out` without a session, with `data.at` when the session is good in another workspace. Sessions, role, rights and status are read anew every time.
 3. `409 looking` for a change while looking at it as somebody else.
 4. `403 no_right` when the line of the route in `server/lib/rights.ts` or `lacks()` says so. A route without a line is refused, and `tests/rights.test.ts` fails.
-5. `404` when any id in the address, the query or the body is one they do not see, however deep.
-6. `403 prove` for a route marked `prove`, where an account is connected or disconnected or the CRM moves, unless they typed their password in the last 15 minutes. `api` in the browser asks for it and sends the same request again, so no screen has to think of it. Closing that window is the code `cancelled`, and `showError` says nothing then.
-7. Then the service. A GET, and a POST marked `look` or `asks`, reads through the filters in `server/db/eyes.ts`. A change sees everything: services that tidy up by what they find would do harm otherwise.
-8. An answer to a change that holds something they do not see becomes `{ ok: true, gone: true }`, or `code: 'hidden'` when it failed. `api` in the browser turns `gone` into an error with that code, so nobody takes it for the record.
+5. `403` for an API token, when it may not do this at all (`no_right`) or has to ask first (`approval_required`). See "Personal API tokens".
+6. `404` when any id in the address, the query or the body is one they do not see, however deep.
+7. `403 prove` for a route marked `prove`, where an account is connected or disconnected, a token is made or the CRM moves, unless they typed their password in the last 15 minutes. `api` in the browser asks for it and sends the same request again, so no screen has to think of it. Closing that window is the code `cancelled`, and `showError` says nothing then.
+8. Then the service. A GET, and a POST marked `look` or `asks`, reads through the filters in `server/db/eyes.ts`. A change sees everything: services that tidy up by what they find would do harm otherwise.
+9. An answer to a change that holds something they do not see becomes `{ ok: true, gone: true }`, or `code: 'hidden'` when it failed. `api` in the browser turns `gone` into an error with that code, so nobody takes it for the record.
 
-`visitorOf(c)` tells a route who it is: `{ person, as, door, sessionId, still() }`.
+`visitorOf(c)` tells a route who it is: `{ person, as, door, sessionId, apiToken, still() }`.
 
 **A new route** needs a line in `LINES`. A POST that only reads gets the mark `look`, one that connects or disconnects an account `prove`. A POST that shows a person and is not marked gives them away in words the door cannot see. **A new AI tool** needs a line in `TOOL_LINES`. **A new table** needs one in `RULES` and `STAYS` (`server/db/eyes.ts`). `tests/net.test.ts` walks all of them as a teammate who sees only their own.
 
@@ -801,6 +910,7 @@ In front of every route, so no service has to think of it. Two ports: `home` (47
 | `POST /in/link` `{ token }` | `{ kind, name, business, email }`, without using it up. When they have a login in another workspace also `has: true`, `signedIn` (this browser is signed in as them) and `by`, whom to ask when they do not know the password. 410 `used` when it does not work any more, with `data.by`, whom to ask |
 | `POST /in/accept` `{ token, password?, email? }` | `{ ok }` with a session. `email` when `/in/link` had none. After `has` without `password`, once they signed in with `/in/password` and `/in/code`: they are in here with the login they have. 401 `sign_in` before that, 403 `other` when somebody else is signed in, 409 `has_login` for a new password. Online every route but `GET /me`, `POST /me/code` and `POST /me/prove` answers 403 `no_code` until the six digits are set up |
 | `POST /in/lost` | Only at the computer itself: `{ file }`, a page in the data folder that leads to a new password for the first person |
+| `POST /in/email/:mailboxId` | For Resend and an Email Worker at Cloudflare. The body is the email as `message/rfc822`, JSON `{ from, to?, cc?, subject?, text?, html?, message_id?, headers? }`, or an event of Resend. Needs the signing secret of the mailbox, as `X-Homou-Webhook-Secret`, `Authorization: Bearer` or the signature of Resend. `{ ok, status }`: stored, partly (its files could not be saved), duplicate, bounced, unsubscribed, noted or ignored. The Email Worker forwards everything that is not `stored`, because Cloudflare keeps no email. 401 without the secret, 404 when the mailbox has none, 502 when the email cannot be fetched at Resend, which then sends the event again |
 | `POST /in/out` | `{ ok }`, signed out of every workspace, and the browser forgets what it kept |
 
 Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in which order.
@@ -817,7 +927,7 @@ Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in w
 | `GET /calendars/:id/why?at=` | `{ memberId, why }[]`: why a time is not offered, person by person. Somebody's own event is only "Busy" |
 | `GET /speaker?contactId=&channel=sms\|email\|voice&threadId=&picked=` | `Speaker`, or `{ nothing }` when there is nothing to send from |
 
-**Only looking.** The right `write` is on for everybody. Without it `changes()` in `rights.ts` refuses every request that changes something, apart from what is about nobody but themselves: `/me`, `/prefs` apart from what the team has together, `/notifications`, their chats with AI, what they have read and put aside, their picture. `can()` says no to every other right but `LOOKING_RIGHTS`, and only the AI tools marked `look` in `TOOL_LINES` are there. Calls do not ring for them, and "everybody" in what is shared out leaves them out.
+**Only looking.** The right `write` is on for everybody. Without it `changes()` in `rights.ts` refuses every request that changes something, apart from what is about nobody but themselves: `/me`, `/tokens`, `/prefs` apart from what the team has together, `/notifications`, their chats with AI, what they have read and put aside, their picture. `can()` says no to every other right but `LOOKING_RIGHTS`, and only the AI tools marked `look` in `TOOL_LINES` are there. Calls do not ring for them, and "everybody" in what is shared out leaves them out.
 
 **Pipelines for some.** `people` on `POST` and `PATCH /pipelines/:id`, only from an admin: who sees it, null is everybody. It is kept in the setting `pipeline_people`, which `db/eyes.ts` reads. For the others the pipeline, its stages and deals, and notes, files and lines of the timeline about those deals are not there, whoever has the contact or the deal. A task about one is only there for whoever has it or wrote it.
 
@@ -860,7 +970,7 @@ Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in w
 | Automation, `assigned` or `member` | that person's, then `otherwise`. The same for texts and emails when they are paused, because they could not read the answer |
 | Agent, a yes to its question | its own choice, not the person who said yes |
 
-Alone whose number it is counts for nothing, so all of it is the rule from before.
+Alone whose number it is counts for nothing, so all of it is the rule from before. What somebody wrote in the chat on a website is no email, so it says nothing about which mailbox they know (`REAL_EMAIL` in `email-compose.ts`).
 
 ### Whose AI pays
 Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.
@@ -868,51 +978,83 @@ Anthropic does not allow other people's requests to go through somebody's Claude
 It goes by the person and not by the door, so the owner's questions use the plan at both doors. A model on this computer works for everybody. An agent runs on the AI of whoever started it by hand, else of whoever made it, and when a teammate's automation starts it, on theirs. `AiStatus` has `why` and `people`, `AgentView` `waits` and `why`, `ApprovalView` `askedId`, `decidedId`, `from` and `may`. `PATCH /ai/agents/:id` takes `handTo` and `scope.sendAs`.
 
 ## Personal API tokens (`server/routes/tokens.ts`)
-For outside scripts and tools. Authenticate with `Authorization: Bearer hm_live_<secret>` (no cookie, CSRF header, or six-digit code needed). Tokens follow the owning teammate's rights and row visibility. With `outboundMode: 'always_ask'` (the default), a token cannot send messages directly, retry or reschedule messages, create tokens (`POST /tokens`), publish or add people to automations (`POST /workflows/:id/people`), run AI actions/agents, or approve requests on `POST /ai/approvals/:id/approve` (403 `approval_required`); stage a draft on `POST /ai/approvals` instead.
+For outside scripts and tools. `Authorization: Bearer hm_live_<secret>` takes the place of the sign-in, the six digits and `X-CRM`. A token has the rights of whoever made it and sees what they see. `currentActor().token` says which one is behind something.
+
+- **Every token:** nothing that takes the password (marked `prove`), buys or gives back something, makes calls, connects an account, or is about signing in, the team, tokens, hosting, backups or workspaces. `ONLY_BY_HAND` in `server/lib/rights.ts`, 403 `no_right`.
+- **`outboundMode: 'always_ask'`** ("Ask me first" on screen): looking is fine. Of what changes something only `WITHOUT_ASKING` in `rights.ts` is open: making and editing contacts, companies, opportunities, tasks, notes, projects and segments, tags on contacts, locks, adding to the never-email list, a comment to the team, and an automation that is off with nobody in it. Everything else, also a route nobody thought of, answers 403 `approval_required`: send it to `POST /ai/approvals`, and a person decides. Do not disturb and what somebody agreed to cannot be loosened either, and `POST /contacts/import-csv` has to ask because nobody can look into a file: send the rows to `POST /contacts/import`. What such a token changes starts no automation and no agent.
+- **`outboundMode: 'follow_user'`** (the default, "Work without asking" on screen): the rest of what the person may do, texts and emails included. What it sends keeps to the same rules as an agent: only people who agreed to texts, and nobody on the never-email list.
+- **`scopes`**: `*`, `read`, or the first part of an address, such as `contacts`, `contacts:read` or `contacts:write`. Asking AI counts as writing.
+
+A token ends with `DELETE /tokens/:id`, a new password, "Sign out everywhere else", and when its person is paused, thrown out or leaves. Going back to a backup never brings one back. The log of the team has `token_made` and `token_ended`.
 
 | Route | Returns |
 |---|---|
 | `GET /tokens` | `ApiTokenView[]` for the signed-in person (hashes are never returned) |
-| `POST /tokens` `{ name, scopes?, outboundMode?: 'always_ask' \| 'follow_user' }` | `CreatedApiToken` (201), with the full `token` shown once |
+| `POST /tokens` `{ name, scopes?, outboundMode?: 'always_ask' \| 'follow_user' }` | `CreatedApiToken` (201), with the full `token` shown once. Asks for the password, where there is one |
 | `DELETE /tokens/:id` | `{ ok: true }`. Revokes the token immediately |
 
 ## Contact locks (`server/routes/locks.ts`)
-Short-lived locks with `ownerName`, `expiresAt`, and a monotonically increasing `fencingToken` so people, automations, and AI do not message the same contact at once. Can also be toggled by hand in the contact profile or conversation header. Any active lock on `contact:<id>` stops automations and AI (even the lock owner's own), blocks other senders with 409 `lease_held`, and causes due planned messages to fail with `"Failed due to contact lock"` while keeping the Retry button until unlocked.
+For 24 hours at most, one person or one tool keeps everybody else away from a contact. By hand it is a switch in the contact profile and in the "..." menu of a conversation, where a line says who did it and until when.
+
+- **Whose it is** the server works out from who is asking: the person, or the person and the API token. Nothing in the request can name somebody else. `ownerId` in the view is the person, `ownerName` is "you", a name, or "an app of Kim's" for a token, and `canUnlock` says whether whoever asks may take it away.
+- **By hand** (`POST /messages`, `POST /messages/:id/retry`, "Send now" of a planned one): whoever set the lock, also through a tool of theirs, still gets through. Everybody else gets 409 `lease_held`, which says who locked it and until when, and a failed message keeps its Retry button.
+- **With a token** only what that very token locked lets it through. A lock of its own person stops it too, and it can neither shorten nor remove that.
+- **Planned messages**, one's own and those to many people as well, fail with `"Failed due to contact lock"` when they come due, and keep Retry. An email by hand waits a few seconds for Undo and is none of these.
+- **Automations** wait at the step and go on within a minute once the lock is over, in practice too. People on a list keep their place in line. A message about an appointment that begins before that is skipped.
+- **AI** does not write, and its run says why. `POST /ai/approvals/:id/approve` for a text or an email answers 409 `lease_held` and leaves the draft pending.
+- **Gets through in any case:** the confirmation of a booking, and STOP and START.
+
+Locks travel to the other computers on the same Supabase, in Supabase's time. Computers only sync at the same version, so one with an older CRM hears of a lock once it is updated. Releasing keeps the row, so `fencingToken` never starts over.
 
 | Route | Returns |
 |---|---|
 | `GET /locks?targetKey=&ownerId=` | Active `ContactLockView[]` visible to the caller |
-| `POST /locks/acquire` `{ targetKey, ownerId?, ttlMs?, ttlSeconds? }` | `ContactLockView`. 409 `lease_held` when another owner holds an active lock |
-| `POST /locks/renew` `{ targetKey, ownerId?, fencingToken?, ttlMs?, ttlSeconds? }` | `ContactLockView` with extended expiry |
-| `POST /locks/release` `{ targetKey, ownerId?, fencingToken? }` | `{ ok: true, released }` |
+| `POST /locks/acquire` `{ targetKey, ttlMs?, ttlSeconds? }` | `ContactLockView`. 409 `lease_held` while somebody else holds it, 403 for whoever may only look, 404 for a contact the caller does not see. Asking again never makes it shorter |
+| `POST /locks/renew` `{ targetKey, fencingToken?, ttlMs?, ttlSeconds? }` | `ContactLockView` with extended expiry |
+| `POST /locks/release` `{ targetKey, fencingToken? }` | `{ ok: true, released }`. For whoever set it and, by hand, for admins |
 
-## CSV, live events, and inbound hooks (`server/routes/crm.ts`, `server/app.ts`, `server/routes/hooks.ts`)
+## CSV and live events (`server/routes/crm.ts`, `server/app.ts`)
 | Route | Returns |
 |---|---|
-| `POST /contacts/import-csv`, `POST /companies/import-csv` | Raw `text/csv` or JSON `{ csv, ... }`. Parses with PapaParse and imports rows |
-| `GET /contacts/export.csv`, `GET /companies/export.csv` | `text/csv` download (needs the `export` right) |
-| `GET /events/stream` | Server-sent events emitting JSON `{ topic, ts }` payloads |
-| `POST /hooks/:id` | `{ ok: true, id, receivedAt, contactId, payload }`. Checks `X-Hook-Secret` / `X-Hub-Signature-256` when configured in `inbound_hooks`, or valid auth |
+| `POST /contacts/import-csv` | Raw `text/csv` with `?tags=&updateExisting=true&source=`, or JSON `{ csv, tags?, updateExisting?, source? }`. The answer of `POST /contacts/import`, with `columns` and `lost` |
+| `POST /companies/import-csv` | Raw `text/csv` with `?updateExisting=true`, or JSON `{ csv, updateExisting? }`. `{ added, updated, skipped, taken, left, problems, columns, lost }` |
+| `GET /contacts/export.csv?search=&companyId=&projectId=&segmentId=&who=`, `GET /companies/export.csv?search=&projectId=&segmentId=` | `text/csv` download (needs the `export` right) |
+| `GET /events/stream` | Server-sent events emitting JSON `{ topic, ts }` payloads. Unlike `GET /events` of a browser, whoever listens here does not count as having the CRM open |
+
+**CSV.** `shared/csv.ts` reads files and guesses where each column goes, for the import on screen and for these routes. `columns` is `{ column, field }[]`, with `field` null for a column that was left out, and `lost` is `{ field, count, examples }[]` for values that do not fit their field. `row` in `problems` and `left` is the line in the spreadsheet. A file has at most 50,000 rows.
+
+- **Contacts:** every column about not being contacted counts ("Unsubscribed", "Email opt out", "Do not call"), and anything in it that is not a plain no turns do not disturb on. So does "Unsubscribed" or "Opted out" in any other column. No import turns it off. Who is here already is only changed with `updateExisting`.
+- **Companies:** one in the file is one that is here when the name is the same, or when the website is their own, so not a page on facebook.com, and one name contains the other. `left` names everyone who stayed as they were: `skipped` of them are here already, `taken` of them this person does not see. Blank cells, "N/A" and "-" change nothing.
+- **Exports** have everybody who fits and whom this person sees, cold leads last ("Type" says cold), with "Do not contact" and every field of your own. Only who was deleted is missing. A cell that a spreadsheet would run as a formula gets a ' in front.
 
 ## Projects and segments (`server/routes/projects.ts`, `server/routes/segments.ts`)
-Optional top-level projects (product lines or businesses) and target segments (lifecycle: `active`, `testing`, `paused`, `ignored`). Companies, contacts, and opportunities accept optional `projectId` and `segmentId` filters and fields; pipelines accept optional `projectId`.
+Both are optional. A project is one product or line of business, a segment one kind of customer, in a project or in none. Companies, contacts and opportunities have a `projectId` and a `segmentId`, as fields and as filters, and pipelines a `projectId`. Everybody reads them, changing them takes the right `setup`.
+
+- `GET /me` has `groups: { projects: { id, name, archived? }[], segments }` once there is one of them, so the screens ask nothing while there is none. Topic `me`.
+- The project somebody looks at is the preference `active_project`. `useActiveProject` leaves out one that was archived or deleted. What they add by hand, or import, goes into it unless the request names a `projectId`, also null. Nothing does that comes in by itself, from an API token or from AI.
+- `inGroups` in `server/services/segments.ts` keeps the two together for every record: a segment brings its project along, another project takes the segment off, and naming two that do not fit is a 400. A new opportunity without a project has the one of its pipeline, or else of its contact. Moving a segment to another project moves what is in it.
+- `status` of a segment is only a label. Nothing starts or stops by it. On screen: Active, Testing, On hold (`paused`), Not now (`ignored`).
+- Deleting only sets `deletedAt`. What was in it keeps its ids, so `/back` brings all of it back. `demandScore` and `aeoScore` are for tools and on no screen.
+- `contact.project_id` and `contact.segment_id` work in the filters of contacts and saved lists, and with `company.` and `opportunity.` in front in `/many`.
 
 | Route | Returns |
 |---|---|
-| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact, and deal counts |
+| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact and opportunity counts |
 | `POST /projects` `{ name, slug?, domain?, description?, status? }` | `ProjectView` (201) |
 | `GET /projects/:id`, `PATCH /projects/:id`, `DELETE /projects/:id` | Single project view, updated project, or `{ ok: true }` |
+| `POST /projects/:id/back`, `POST /segments/:id/back` | The one that was deleted, with everything that was in it |
 | `GET /segments?projectId=&pipelineId=&status=&includeIgnored=&search=` | `SegmentView[]` (excludes `ignored` unless `includeIgnored=true` or `status=ignored`) |
 | `POST /segments` `{ name, projectId?, pipelineId?, slug?, status?, icpSummary?, disqualifiers?, demandScore?, aeoScore?, notes? }` | `SegmentView` (201) |
 | `GET /segments/:id`, `PATCH /segments/:id`, `DELETE /segments/:id` | Single segment view, updated segment, or `{ ok: true }` |
 | `POST /segments/:id/status` `{ status, ignoredReason? }` | Updated `SegmentView` |
 
 ## Native MCP (`server/routes/mcp.ts`, `server/mcp/`)
-Zero-dependency JSON-RPC 2.0 MCP server exposing 100% of Homou over both **stdio** (`homou mcp` / `npm run mcp`) and **Streamable HTTP** (`GET /api/mcp`, `POST /api/mcp`). When `homou mcp` starts without an explicit `--url` or `CRM_URL`, it probes `http://127.0.0.1:${CRM_PORT ?? 4747}/api/health` (350ms) and routes calls through the live server so open UI tabs update in real time over SSE, falling back to in-process only when no server is running (or `--in-process` is passed). Every tool call runs through `/api/*` with the caller's exact `door.ts`, `rights.ts`, `eyes.ts`, `contact_locks`, sticky never-email, and `outboundMode: 'always_ask'` enforcement.
+Other AI apps work in the CRM over MCP, as JSON-RPC 2.0 at `POST /api/mcp` (Streamable HTTP, answered as JSON). It always takes a token, also at the computer itself: without one it answers 401 and says where to make it. Every tool call is a request to `/api/*` with that token, so the same door decides, and the outer request is not looked into. `GET /api/mcp` says what there is, and 405 to an app that wants a stream.
+
+Settings, API & MCP shows the text to paste for Claude Code, Codex, Cursor and VS Code. For an app that only starts programs there is stdio from a folder with the source: `node server/mcp/cli.ts mcp --token hm_live_...`, with `--url` or `CRM_URL` for another address and `CRM_TOKEN` instead of `--token`. It asks the running CRM and never opens the data itself. While the CRM is closed, every call says so.
 
 - **15 tools:** `homou_companies`, `homou_contacts`, `homou_deals`, `homou_projects_segments`, `homou_inbox`, `homou_automations`, `homou_mailboxes`, `homou_tasks_notes`, `homou_lists_fields`, `homou_calendars`, `homou_knowledge_files`, `homou_approvals`, `homou_locks_blocklist`, `homou_admin`, and `homou_request` (typed escape hatch to any `/api/*` route).
 - **2 resources:** `homou://schema/routes` and `homou://account/summary`.
-- **Client setup:** `homou connect [claude|codex|cursor|antigravity|chatgpt|all]` prints ready-to-paste client configs.
 
 ## Who tells whom
 - `sendMessage({ channel: 'email', mailboxId, origin, practice })` sends from a mailbox and remembers what the email belongs to.

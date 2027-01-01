@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { buildConnectConfig, handleMcpPayload, type McpRuntime } from './server.ts'
+import { handleMcpPayload, NO_TOKEN, type McpRuntime } from './server.ts'
 import type { ApiCaller } from './tools.ts'
 
 function parseArgs(argv: string[]) {
@@ -19,84 +19,23 @@ function parseArgs(argv: string[]) {
   return { positional, flags }
 }
 
-export function makeHttpCaller(baseUrl: string, token?: string): ApiCaller {
+export function makeHttpCaller(baseUrl: string, token: string): ApiCaller {
   const base = baseUrl.replace(/\/+$/, '')
   return async ({ method, path, query, body, contentType, headers }) => {
     const qs = query ? new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString() : ''
     const url = `${base}/api${path}${qs ? `?${qs}` : ''}`
-    const h: Record<string, string> = { ...headers }
-    if (token) h.authorization = `Bearer ${token}`
-    else if (method !== 'GET' && method !== 'HEAD') h['x-crm'] = '1'
+    const h: Record<string, string> = { ...headers, authorization: `Bearer ${token}` }
     let rawBody: string | undefined
     if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
       if (typeof body === 'string') { rawBody = body; h['content-type'] ??= contentType ?? 'text/plain; charset=utf-8' }
       else { rawBody = JSON.stringify(body); h['content-type'] ??= contentType ?? 'application/json' }
     }
-    const res = await fetch(url, { method, headers: h, body: rawBody })
+    const res = await fetch(url, { method, headers: h, body: rawBody }).catch(() => { throw new Error('Homou is not running. Open it, then try again.') })
     const text = await res.text()
     let data: unknown = text
     try { data = text ? JSON.parse(text) : {} } catch { }
     return { ok: res.ok, status: res.status, data, text }
   }
-}
-
-export async function makeInProcessRuntime(token?: string): Promise<McpRuntime> {
-  const { app } = await import('../app.ts')
-  const call: ApiCaller = async ({ method, path, query, body, contentType, headers }) => {
-    const qs = query ? new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString() : ''
-    const h = new Headers(headers)
-    h.set('host', `localhost:${process.env.CRM_PORT ?? 4747}`)
-    if (token) h.set('authorization', `Bearer ${token}`)
-    else if (method !== 'GET' && method !== 'HEAD') h.set('x-crm', '1')
-    let rawBody: string | undefined
-    if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
-      if (typeof body === 'string') { rawBody = body; if (!h.has('content-type')) h.set('content-type', contentType ?? 'text/plain; charset=utf-8') }
-      else { rawBody = JSON.stringify(body); if (!h.has('content-type')) h.set('content-type', contentType ?? 'application/json') }
-    }
-    const res = await app.request(`http://localhost:${process.env.CRM_PORT ?? 4747}/api${path}${qs ? `?${qs}` : ''}`, { method, headers: h, body: rawBody }, { door: 'home' })
-    const text = await res.text()
-    let data: unknown = text
-    try { data = text ? JSON.parse(text) : {} } catch { }
-    return { ok: res.ok, status: res.status, data, text }
-  }
-  const listRoutes = () => [...new Map(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/')).map(r => [`${r.method} ${r.path}`, { method: r.method, path: r.path }])).values()]
-  return { call, listRoutes }
-}
-
-export async function probeLiveServer(baseUrl: string, timeoutMs = 350): Promise<boolean> {
-  try {
-    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/health`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!res.ok) return false
-    const json = await res.json().catch(() => null) as { ok?: boolean; app?: string } | null
-    return json?.ok === true && json.app === 'homou-crm'
-  } catch {
-    return false
-  }
-}
-
-export async function resolveMcpRuntime(opts: {
-  url?: string
-  explicitUrl?: boolean
-  token?: string
-  inProcess?: boolean
-  probe?: (url: string) => Promise<boolean>
-} = {}): Promise<{ mode: 'http' | 'in-process'; runtime: McpRuntime; url?: string }> {
-  const defaultUrl = `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`
-  const targetUrl = (opts.url || defaultUrl).replace(/\/+$/, '')
-  if (opts.inProcess) {
-    return { mode: 'in-process', runtime: await makeInProcessRuntime(opts.token) }
-  }
-  if (opts.explicitUrl) {
-    return { mode: 'http', url: targetUrl, runtime: { call: makeHttpCaller(targetUrl, opts.token), listRoutes: () => [] } }
-  }
-  const live = await (opts.probe ?? probeLiveServer)(targetUrl)
-  if (live) {
-    return { mode: 'http', url: targetUrl, runtime: { call: makeHttpCaller(targetUrl, opts.token), listRoutes: () => [] } }
-  }
-  return { mode: 'in-process', runtime: await makeInProcessRuntime(opts.token) }
 }
 
 export function runStdioServer(runtime: McpRuntime, input: NodeJS.ReadableStream = process.stdin, output: NodeJS.WritableStream = process.stdout) {
@@ -157,32 +96,10 @@ export function runStdioServer(runtime: McpRuntime, input: NodeJS.ReadableStream
 
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2))
-  const cmd = positional[0] ?? 'help'
-  const explicitUrl = typeof flags.url === 'string' || !!process.env.CRM_URL
-  const url = typeof flags.url === 'string' ? flags.url : process.env.CRM_URL || `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`
-  const token = typeof flags.token === 'string' ? flags.token : process.env.CRM_TOKEN
-
-  if (cmd === 'connect') {
-    const client = positional[1] ?? 'all'
-    process.stdout.write(`${JSON.stringify(buildConnectConfig(client, { url, token }), null, 2)}\n`)
-    return
-  }
-  if (cmd === 'mcp') {
-    const { runtime } = await resolveMcpRuntime({
-      url,
-      explicitUrl,
-      token,
-      inProcess: Boolean(flags['in-process'] || process.env.CRM_MCP_IN_PROCESS === '1'),
-    })
-    runStdioServer(runtime)
-    return
-  }
-  process.stdout.write([
-    'Usage:',
-    '  homou mcp [--url http://127.0.0.1:4747] [--token hm_live_...] [--in-process]',
-    '  homou connect [claude|codex|cursor|antigravity|chatgpt|all] [--url ...] [--token ...]',
-    '',
-  ].join('\n'))
+  if (positional[0] !== 'mcp') return void process.stdout.write('Usage: node server/mcp/cli.ts mcp --token hm_live_... [--url http://localhost:4747]\n')
+  const url = typeof flags.url === 'string' ? flags.url : process.env.CRM_URL || `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`, token = typeof flags.token === 'string' ? flags.token : process.env.CRM_TOKEN
+  if (!token) throw new Error(NO_TOKEN)
+  runStdioServer({ call: makeHttpCaller(url, token), listRoutes: () => [] })
 }
 
 if (import.meta.main) {

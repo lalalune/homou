@@ -16,6 +16,7 @@ import { notify } from './activity.ts'
 import { note } from './audit.ts'
 import { acting, isIn, memberOf, savePerson, team, type Person } from './members.ts'
 import { checkCode, checkPassword, fingerprint, hashPassword, knownBrowser, linkWorks, mayHelp, network, newCodeApp, newKnown, newLink, newRecoveryCodes, newSession, newStep, newToken, provedLately, sessionWorks, startTry, stepWorks, takeLink, tryKeys, tryWorked, weakPassword, type Session, type Tries } from './sign-in.ts'
+import { endTokens } from './tokens.ts'
 
 /**
  * Getting in, with the rows it needs. The rules themselves are in sign-in.ts. The tables are closed to everybody, so they are only read during a change, which sees
@@ -204,6 +205,7 @@ function newer(login: Login, mine: Login | undefined): Partial<Login> {
 export const hear = ({ id, end, joined, anew, relinked, moved, login, email }: Heard) => db.transaction(() => {
   if (end || anew) ends++
   if (end) db.delete(sessions).where(and(id ? eq(sessions.memberId, id) : undefined, 'only' in end ? eq(sessions.id, end.only) : and(lt(sessions.createdAt, end.before), end.but ? ne(sessions.id, end.but) : undefined))).run()
+  if (id && end && 'before' in end) endTokens(id, end.before)
   const p = memberOf(id)
   if (!p || !isIn(p)) return changed('team')
   if (anew) {
@@ -364,6 +366,7 @@ async function takeUp(token: string, password: string, email: string | null, fro
     // Whoever needs a new password may have lost the phone too.
     saveLogin(person.id, { password: hash, passwordAt: Date.now(), totp: null, totpAt: Date.now(), totpLast: null, recovery: [], ...(!person.email && { emailAt: Date.now() }) })
     db.delete(sessions).where(eq(sessions.memberId, person.id)).run()
+    endTokens(person.id)
     const now = savePerson(person.id, { ...(!person.email && { email }), ...(first && { status: 'active' as const, joinedAt: Date.now() }) })
     if (first) joined(now, by, from); else note('password_changed', { memberId: now.id, door: from.door, ip: from.ip, detail: { device: from.device, link: true } })
     const { token: mine, row } = newSession(now.id, { device: from.device, ip: from.ip })
@@ -395,7 +398,7 @@ export function writeWayBack(): string {
 
 const askAgain = () => new AppError('Type your password once more', { status: 403, code: 'prove' })
 /** Whoever sits at the computer itself has not signed in, and nothing more can be asked of them. */
-const atHome = (v: Visitor) => v.sessionId === null
+const atHome = (v: Visitor) => v.sessionId === null && !v.apiToken
 const sessionOf = (v: Visitor) => asCrm(() => db.select().from(sessions).where(eq(sessions.id, v.sessionId!)).get())
 /** For what somebody could do quickly at a computer that was left open: roles, links, the password itself. The screen asks and tries again. */
 export function assertProved(v: Visitor) {
@@ -472,7 +475,7 @@ export async function devices(v: Visitor) {
   return [...new Map(all.toReversed().map(d => [d.id, d])).values()].toReversed().map(d => ({ ...d, here: d.id === v.sessionId }))
 }
 /** Every other place somebody is signed in. */
-function endOthers(v: Visitor) { const end = { but: v.sessionId, before: Date.now() + 1 }; db.delete(sessions).where(and(eq(sessions.memberId, v.person.id), v.sessionId ? ne(sessions.id, v.sessionId) : undefined)).run(); return end }
+function endOthers(v: Visitor) { const end = { but: v.sessionId, before: Date.now() + 1 }; db.delete(sessions).where(and(eq(sessions.memberId, v.person.id), v.sessionId ? ne(sessions.id, v.sessionId) : undefined)).run(); endTokens(v.person.id); return end }
 export async function endDevice(v: Visitor, id: string) {
   const end = id === 'others' ? endOthers(v) : { only: id }
   if ('only' in end) db.delete(sessions).where(and(eq(sessions.id, id), eq(sessions.memberId, v.person.id))).run()
@@ -485,6 +488,7 @@ export async function endDevice(v: Visitor, id: string) {
 export function throwOut(id: string, forGood = false) {
   db.delete(sessions).where(eq(sessions.memberId, id)).run()
   db.delete(signInSteps).where(eq(signInSteps.memberId, id)).run()
+  endTokens(id)
   if (forGood) { db.delete(memberLogins).where(eq(memberLogins.memberId, id)).run(); endLinks(id) }
 }
 export const endLinks = (id: string) => db.update(links).set({ revokedAt: Date.now() }).where(and(eq(links.memberId, id), isNull(links.usedAt), isNull(links.revokedAt))).run().changes

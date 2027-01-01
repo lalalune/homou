@@ -23,7 +23,7 @@ beforeAll(() => {
 })
 afterEach(async () => { await act(async () => root?.unmount()); document.body.innerHTML = ''; patched.length = 0; queryClient.clear() })
 
-const box = (id: string, more: Partial<MailboxView> = {}) => ({ id, email: `${id}@example.com`, memberId: null, othersSend: false, connected: true, main: false, problem: null, fix: null, endsAt: null, syncMail: true, newContactsFromMail: false, asksWhose: false, syncCalendar: false, calendarAllowed: true, importing: false, paused: false, pausedReason: null, tags: [], automations: 0, addresses: [], lastSyncAt: 1, ...more }) as unknown as MailboxView
+const box = (id: string, more: Partial<MailboxView> = {}) => ({ id, email: `${id}@example.com`, provider: 'google', readsMail: true, memberId: null, othersSend: false, connected: true, main: false, problem: null, fix: null, endsAt: null, syncMail: true, newContactsFromMail: false, asksWhose: false, syncCalendar: false, calendarAllowed: true, importing: false, paused: false, pausedReason: null, tags: [], automations: 0, addresses: [], lastSyncAt: 1, ...more }) as unknown as MailboxView
 const person = (more: Partial<Me> = {}) => ({ id: 'owner', name: 'Robin Reed', email: 'robin@example.com', phone: null, title: null, signature: '', role: 'owner', alone: true, online: false, lookingAs: null, team: [], rights: {}, daysOff: [], notices: {}, hasPassword: false, awayUntil: null, mailboxId: null, ...more }) as unknown as Me
 const lite = (id: string, name: string) => ({ id, name, color: '#7C3AED', photoId: null, status: 'active' as const, away: false, awayUntil: null })
 async function show(what: ReactElement, { me = person(), boxes = [] as MailboxView[], ready = true, published = null as boolean | null } = {}) {

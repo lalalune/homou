@@ -76,6 +76,7 @@ export function useDictation(threadId: string | null, box: () => HTMLTextAreaEle
     setSince(Date.now())
   }
   const start = () => {
+    window.speechSynthesis?.cancel()
     if (way) toBox()
     if (way === 'company') return void record()
     if (way === 'browser') return hear()

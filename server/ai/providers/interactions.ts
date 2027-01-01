@@ -1,4 +1,4 @@
-import { effortOf, readArgs, type Format, type Part } from './talk.ts'
+import { effortOf, readArgs, roomFor, type Format, type Part } from './talk.ts'
 import { CutOff, SaidNo, type Json } from './wire.ts'
 
 /** The Interactions API of Gemini. What the model says comes as steps, and all of them go back exactly as they came. */
@@ -11,7 +11,7 @@ export const interactions: Format = s => {
       const steps: Json[] = [], args: string[] = []
       let end: Json | undefined
       for await (const e of s.send('/interactions', {
-        model: s.model.id, system_instruction: s.system, input, store: false, stream: true, generation_config: { max_output_tokens: 32_000, ...(thinking_level && { thinking_level }) },
+        model: s.model.id, system_instruction: s.system, input, store: false, stream: true, generation_config: { max_output_tokens: roomFor(s.effort, 32_000), ...(thinking_level && { thinking_level }) },
         ...(s.tools.length && { tools: s.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters })) }),
         ...(s.shape && { response_format: { type: 'text', mime_type: 'application/json', schema: s.shape.schema } }),
       })) {

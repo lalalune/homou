@@ -298,7 +298,7 @@ export function checkWorkflow(id: string, practice = false): Check {
       for (const m of mine) if (m.why) note({ tab: 'mailboxes', message: `${m.email} ${m.why}. ${look.shares || as ? 'Its people wait for it' : `The other ${able.length === 1 ? 'one does' : `${able.length} do`} the work`}` })
       for (const m of boxes.filter(m => mine.some(x => x.id === m.id))) {
         if (m.health === 'bad' && m.healthNote) note({ tab: 'mailboxes', message: `${m.email}: ${m.healthNote}` })
-        if (m.answersLost) note({ tab: 'mailboxes', message: `Replies to ${m.email} go to ${m.replyTo}, which is not connected here. Nobody counts them, and people who reply still get the follow-ups` })
+        if (m.answersLost) note({ tab: 'mailboxes', message: `Replies to ${m.email} go to ${m.replyTo ?? 'an inbox'}, which is not connected here. Nobody counts them, and people who reply still get the follow-ups` })
       }
     }
     // New lists take every mailbox there is. Whoever has some just for this rarely wants the everyday one among them.

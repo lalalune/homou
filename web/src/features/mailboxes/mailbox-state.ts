@@ -1,5 +1,5 @@
 import { format, isToday } from 'date-fns'
-import type { MailboxView } from '@shared/campaigns'
+import { SENT_BY, type MailboxView } from '@shared/campaigns'
 import { endsText } from '@/features/settings/google-account'
 
 /** What the switch does and does not do. It is only about automations. */
@@ -12,8 +12,8 @@ export function stateOf(m: MailboxView): { tone: keyof typeof DOT; text: string 
   if (m.paused && m.pausedReason) return { tone: 'bad', text: m.pausedReason }
   if (ends) return { tone: 'watch', text: ends }
   if (m.paused) return { tone: 'off', text: 'Off for automations. Everything else goes on.' }
-  if ((m.restUntil ?? 0) > Date.now()) return { tone: 'watch', text: `Google says it sent too much for now. The next try is ${format(m.restUntil!, isToday(m.restUntil!) ? "'at' h:mm a" : "EEEE 'at' h:mm a")}, by itself.` }
+  if ((m.restUntil ?? 0) > Date.now()) return { tone: 'watch', text: `${m.provider === 'smtp' ? 'Your mail server' : SENT_BY[m.provider]} says it sent too much for now. The next try is ${format(m.restUntil!, isToday(m.restUntil!) ? "'at' h:mm a" : "EEEE 'at' h:mm a")}, by itself.` }
   if (m.healthNote) return { tone: m.health, text: m.healthNote }
-  if (m.answersLost) return { tone: 'watch', text: `Replies go to ${m.replyTo}, where nobody counts them.` }
+  if (m.answersLost) return { tone: 'watch', text: m.replyTo ? `Replies go to ${m.replyTo}, where nobody counts them.` : 'It only sends. Replies do not come in here.' }
   return { tone: 'good', text: m.dns ? 'Healthy' : 'Connected' }
 }

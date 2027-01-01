@@ -17,7 +17,7 @@ import { ensureConversation } from '../server/services/conversations.ts'
 import { checkSite, FOLDER, letsUsFrame, listExports, lookInDownloads, keepExport, looksLikePeople, readPeople, saveSites, siteAddress, watchDownloads } from '../server/services/leads.ts'
 import { somethingBefore } from '../server/services/upcoming.ts'
 import { importContacts } from '../server/services/contact-bulk.ts'
-import { readCsv } from '../web/src/features/contacts/csv'
+import { readCsv } from '../shared/csv.ts'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-home-')), folder = path.join(home, 'Downloads')
 const HOUR = 3_600_000

@@ -221,7 +221,7 @@ export class GoogleError extends Error {
   constructor(code: GoogleError['code'], message: string, status = 0) { super(message); this.code = code; this.status = status }
 }
 /** True when the request can not have reached Google. */
-function neverLeft(err: unknown) {
+export function neverLeft(err: unknown) {
   const code = String((err as { cause?: { code?: string } }).cause?.code ?? '')
   return ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
 }

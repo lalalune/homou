@@ -4,12 +4,13 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { noRoom } from './db/update.ts'
-import { missedSince, onChanged, upTo } from './lib/bus.ts'
+import { missedSince, onChanged, onTopics, upTo } from './lib/bus.ts'
 import { isHost, isSecure } from './lib/address.ts'
-import { door, doorOf, visitorOf } from './lib/door.ts'
+import { bearerOf, door, doorOf, visitorOf } from './lib/door.ts'
 import { duty } from './lib/duty.ts'
 import { AppError } from './lib/errors.ts'
 import { BASE, ROOT, WORKSPACE } from './lib/paths.ts'
+import { NO_TOKEN } from './mcp/server.ts'
 import { accountsRoutes } from './routes/accounts.ts'
 import { aiRoutes } from './routes/ai.ts'
 import { blocklistRoutes } from './routes/blocklist.ts'
@@ -17,8 +18,9 @@ import { cloudRoutes } from './routes/cloud.ts'
 import { connectionsRoutes } from './routes/connections.ts'
 import { crm } from './routes/crm.ts'
 import { dashboardsRoutes } from './routes/dashboards.ts'
+import { domainsRoutes } from './routes/domains.ts'
+import { formsRoutes } from './routes/forms.ts'
 import { googleRoutes } from './routes/google.ts'
-import { hookRoutes } from './routes/hooks.ts'
 import { hostRoutes } from './routes/host.ts'
 import { inRoutes } from './routes/in.ts'
 import { insideRoutes } from './routes/inside.ts'
@@ -34,6 +36,8 @@ import { registrationRoutes } from './routes/registration.ts'
 import { reportsRoutes } from './routes/reports.ts'
 import { segmentRoutes } from './routes/segments.ts'
 import { setupRoutes } from './routes/setup.ts'
+import { sitePreview } from './routes/site-preview.ts'
+import { sitesRoutes } from './routes/sites.ts'
 import { syncRoutes } from './routes/sync.ts'
 import { meRoutes, teamRoutes } from './routes/team.ts'
 import { tokenRoutes } from './routes/tokens.ts'
@@ -62,13 +66,14 @@ app.use('*', async (c, next) => {
   const fromGoogle = c.req.path === '/api/google/callback' && c.req.method === 'GET'
   if (isApi && !fromGoogle) {
     if (['cross-site', 'same-site'].includes(c.req.header('sec-fetch-site') ?? '')) return c.text('Forbidden', 403)
+    const hasToken = !!bearerOf(c)
+    if (c.req.path === '/api/mcp' && !hasToken) return c.json({ error: NO_TOKEN, code: 'signed_out' }, 401)
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       const origin = c.req.header('origin')
-      const hasBearer = /^Bearer\s+hm_live_/i.test(c.req.header('authorization') ?? '')
-      const isHook = c.req.path.startsWith('/api/hooks/') && c.req.method === 'POST'
+      const inboundWebhook = /^\/api\/in\/email\/[^/]+$/.test(c.req.path) && !origin
       if (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:')))) return c.text('Forbidden', 403)
-      if (!hasBearer && !isHook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
-      if (!hasBearer && !isHook && (c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
+      if (!hasToken && !inboundWebhook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
+      if (!hasToken && (c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
     }
   }
   await next()
@@ -76,7 +81,7 @@ app.use('*', async (c, next) => {
   if (to && /^\/(?!\/)/.test(to) && !to.startsWith(`${BASE}/`)) c.header('Location', BASE + to)
   c.header('X-Content-Type-Options', 'nosniff')
   c.header('Referrer-Policy', 'no-referrer')
-  c.header('Cross-Origin-Resource-Policy', 'same-origin')
+  if (!c.res.headers.has('Cross-Origin-Resource-Policy')) c.header('Cross-Origin-Resource-Policy', 'same-origin')
   if (!c.res.headers.has('Content-Security-Policy')) c.header('Content-Security-Policy', CSP)
   if (isApi && !c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store')
 })
@@ -92,7 +97,7 @@ const api = new Hono(), started = Date.now()
 api.route('/inside', insideRoutes)
 /** The CRM is somewhere else, or on its way (host/work.ts). What is here is old by then, so nothing is shown and nothing changed, only how the move goes. */
 api.use('*', async (c, next) => {
-  if (/^\/api\/(health|host|in|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
+  if (/^\/api\/(health|host|in(?!\/email\/)|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
   if (duty.closing || duty.asleep()) return c.json({ error: process.env.CRM_HOST ? 'Your CRM is stopped right now' : 'Your CRM is not on this computer right now', code: 'away' }, 503)
   if (c.req.method === 'GET') return next()
   // One that has begun is brought to its end first (start.ts).
@@ -104,11 +109,11 @@ api.use('*', door)
 /** `since` tells one start from the next, `pid` and `inApp` one CRM on this computer from another. An older app or start file only knows a CRM whose name ends in "crm", so this one does. */
 api.get('/health', c => c.json({ ok: true, app: 'homou-crm', since: started, pid: process.pid, inApp: !!process.env.CRM_APP }))
 api.get('/events/stream', c => streamSSE(c, async stream => {
-  const { still, person, as } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
-  const off = onChanged(topics => {
+  const { still } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
+  const off = onTopics(topics => {
     const ts = Date.now()
     for (const topic of topics) void stream.writeSSE({ id: upTo(), event: 'change', data: JSON.stringify({ topic, ts }) })
-  }, as ? undefined : person.id)
+  })
   stream.onAbort(off)
   const now = Date.now()
   await stream.writeSSE({ id: upTo(), event: 'ready', data: JSON.stringify({ topic: 'ready', ts: now }) })
@@ -119,8 +124,8 @@ api.get('/events/stream', c => streamSSE(c, async stream => {
 /** Live updates: tells open tabs which kinds of data changed. */
 api.get('/events', c => streamSSE(c, async stream => {
   // Looking at it as somebody else, nobody can be called.
-  const { still, person, as } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
-  const off = onChanged(topics => { void stream.writeSSE({ id: upTo(), data: JSON.stringify(topics) }) }, as ? undefined : person.id)
+  const { still, person, as, apiToken } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
+  const send = (topics: string[]) => { void stream.writeSSE({ id: upTo(), data: JSON.stringify(topics) }) }, off = apiToken ? onTopics(send) : onChanged(send, as ? undefined : person.id)
   stream.onAbort(off)
   // Some hosts cut a line after two minutes, and the browser is back at once. It then goes on where it stopped, instead of asking for everything again.
   await stream.writeSSE({ id: upTo(), event: missed ? 'on' : 'anew', data: JSON.stringify(missed ?? []) })
@@ -155,16 +160,19 @@ api.route('/leads', leadsRoutes)
 api.route('/accounts', accountsRoutes)
 api.route('/setup', setupRoutes)
 api.route('/widget', widgetRoutes)
+api.route('/sites', sitesRoutes)
+api.route('/domains', domainsRoutes)
+api.route('/forms', formsRoutes)
 api.route('/supabase', syncRoutes)
 api.route('/tokens', tokenRoutes)
 api.route('/locks', lockRoutes)
 api.route('/projects', projectRoutes)
 api.route('/segments', segmentRoutes)
-api.route('/hooks', hookRoutes)
 api.route('/mcp', createMcpRoutes(() => app))
 api.route('/connections', connectionsRoutes)
 api.all('*', c => c.json({ error: 'Not found', code: 'not_found' }, 404))
 app.route('/api', api)
+app.route('/site-preview', sitePreview)
 app.get('/auth/callback', (c, next) => (doorOf(c) === 'home' ? signedInAt(c) : next()))
 
 app.use('/assets/*', async (c, next) => { await next(); if (c.res.ok) c.header('Cache-Control', 'public, max-age=31536000, immutable') })

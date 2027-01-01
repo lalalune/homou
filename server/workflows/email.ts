@@ -8,7 +8,7 @@ import { requestApproval } from '../ai/approvals.ts'
 import { db, emailSends, files, messages, workflowPeople, workflowRuns } from '../db/index.ts'
 import { asSeen, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
-import { senderOf, WAITING } from '../providers/google.ts'
+import { goesLater, senderOf } from '../providers/google.ts'
 import { emailProvider } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
 import { everybodyAt, findContact } from '../services/contacts.ts'
@@ -17,6 +17,7 @@ import { optOut } from '../services/email-dress.ts'
 import { forgetUnsent } from '../services/email-log.ts'
 import { isBlank, tagsIn, write, type Reader, type Written } from '../services/email-text.ts'
 import { getFile, onItsWay } from '../services/files.ts'
+import { UNTIL_UNLOCKED } from '../services/locks.ts'
 import { listMailboxes, restMailbox } from '../services/mailboxes.ts'
 import { alone, nameOf } from '../services/members.ts'
 import { deliver, retryMessage, sendMessage } from '../services/messages.ts'
@@ -28,7 +29,7 @@ import { locate } from './graph.ts'
 import { addressNo, companyKeys, gate, HOLE, isAddress, tagInWords, takesMail } from './people.ts'
 import { HOUR, isOpen, MINUTE, pickWording, startOfDay, usable } from './plan.ts'
 import { alertOnce, findPerson, getWorkflow, setPerson } from './runs.ts'
-import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, goesLater, LATER, notThere, outOfHours, plain, resumed, short, skip, text, untilSetUp, waitsFor, waitsForLink, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
+import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, lockedJustNow, notThere, outOfHours, plain, resumed, short, skip, text, untilItGoes, untilSetUp, waitsFor, waitsForLink, whileLocked, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
 import { keepers, yesOf } from './team.ts'
 import { sayWhen } from './time.ts'
 
@@ -112,7 +113,7 @@ export async function emailStep(visit: Visit): Promise<Plan> {
     const mine = c.practice ? null : listMailboxes().find(m => m.id === box.id)
     if (!c.practice && !(mine && isOpen(w.settings.sending!, Date.now()) && canSendNow(mine, Date.now(), w.settings.sending).ok)) { c.turn!.done('enough'); return line(c, c.now, 'for its turn') }
   } else {
-    const later = outOfHours(c)
+    const later = whileLocked(visit) ?? outOfHours(c)
     if (later) return later
   }
 
@@ -234,6 +235,7 @@ async function goOut(c: Visit, shown: string, note: string, output: Record<strin
   let m: MessageView | undefined, error = ''
   try { m = await (turn ? runAs({ actor: 'campaign', runId: run.id, depth: run.depth }, send) : send()) } catch (err) {
     if (!(err instanceof AppError)) throw err
+    if (err.code === 'lease_held') return turn ? line(c, turn.at, UNTIL_UNLOCKED) : lockedJustNow(c)
     // A message that was refused before it was written. Without a turn that is the same trouble as ever.
     if (!turn && notThere(err, 'email')) return untilSetUp(c, 'email')
     if (!turn) throw err
@@ -246,13 +248,13 @@ async function goOut(c: Visit, shown: string, note: string, output: Record<strin
   }
   error ||= m?.error ?? ''
   if (turn) return putBack(c, error, messageId(run.id, c.step.id, c.vars.laps))
-  if (m && goesLater(error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: m.createdAt } }
-  if (REFUSED.test(error)) return cannot(c, 'Gmail does not take their address')
+  if (m && goesLater(error)) return { detail: `${untilItGoes(error)}: ${shown}`, output, vars: { sentAt: m.createdAt } }
+  if (REFUSED.test(error)) return cannot(c, `${error.includes('Gmail') ? 'Gmail' : 'The mail server'} does not take their address`)
   throw new AppError(error || 'It could not be sent')
 }
 /** It did not go out in its turn. Either the mailbox is the trouble, and then nobody loses their place, or it is this person. */
 function putBack(c: Visit, error: string, id: string): Outcome | Hold {
-  const { run, w } = c, turn = c.turn!, waiting = Object.values(WAITING).some(why => error.includes(why)), refused = TOO_MANY.test(error) || GMAIL_OFF.test(error), person = findPerson(w.id, run.contactId)
+  const { run, w } = c, turn = c.turn!, waiting = goesLater(error), refused = TOO_MANY.test(error) || GMAIL_OFF.test(error), person = findPerson(w.id, run.contactId)
   // This try or an earlier one may have worked after all, and then what is written stays.
   const tried = !!db.select({ id: messages.rfcMessageId }).from(messages).where(eq(messages.id, id)).get()?.id
   // Google never took it, so it is written again when its time comes, from any mailbox. Left here, it would go out by itself at any hour as soon as Google is back.
@@ -269,7 +271,7 @@ function putBack(c: Visit, error: string, id: string): Outcome | Hold {
   }
   const n = (tries.get(run.id) ?? 0) + 1
   tries.set(run.id, n)
-  if (REFUSED.test(error)) return cannot(c, 'Gmail does not take their address')
+  if (REFUSED.test(error)) return cannot(c, `${error.includes('Gmail') ? 'Gmail' : 'The mail server'} does not take their address`)
   if (n >= 3) throw new AppError(`Could not be sent. ${error}`)
   return line(c, Date.now() + (c.practice ? SOON : n * HOUR), `to try it again. ${error}`, `Did not go out. ${error}`)
 }
@@ -288,9 +290,9 @@ function draft(workflowId: string, { stepId, wordingId, personId, mailboxId }: E
     .where(and(eq(workflowPeople.workflowId, w.id), personId ? eq(workflowPeople.id, personId) : stillIn)).orderBy(workflowPeople.createdAt, sql`${workflowPeople}.rowid`).limit(1).get())
   const senders = [...listSenders(w).values()], theirs = theirBox(w, person?.p.contactId ?? ''), box = senders.find(s => s.id === (mailboxId ?? person?.p.mailboxId ?? (theirs && 'id' in theirs ? theirs.id : undefined))) ?? senders.find(s => s.chosen && !s.why) ?? senders.find(s => s.chosen) ?? senders.find(s => s.id === 'main') ?? senders[0]
   // What AI and other steps before it will bring is only known once somebody gets there.
-  const soon: Record<string, Record<string, unknown>> = {}
-  for (const { path, label } of outputsBefore(w.draft, stepId)) { const [, id, key] = path.split('.'); (soon[id] ??= {})[key] = `[${label.split(': ').at(-1)}]` }
-  const contact = findContact(person?.p.contactId), base = readerOf({ ...buildContext({ contactId: contact?.id }), steps: { ...soon, ...(person?.run?.vars.steps as object | undefined) }, lead: person?.p.vars ?? {} }, person?.p.vars ?? {}, box?.id, box?.email, sendsAs(w.settings.email) && listMailboxes().find(m => m.id === box?.id)?.memberId)
+  const soon: Record<string, Record<string, unknown>> = {}, form: Record<string, string> = {}
+  for (const { path, label } of outputsBefore(w.draft, stepId)) { const [kind, id, key] = path.split('.'); if (kind === 'form') form[id] = `[${label}]`; else (soon[id] ??= {})[key] = `[${label.split(': ').at(-1)}]` }
+  const contact = findContact(person?.p.contactId), base = readerOf({ ...buildContext({ contactId: contact?.id }), form, steps: { ...soon, ...(person?.run?.vars.steps as object | undefined) }, lead: person?.p.vars ?? {} }, person?.p.vars ?? {}, box?.id, box?.email, sendsAs(w.settings.email) && listMailboxes().find(m => m.id === box?.id)?.memberId)
   const fill = (x: Wording, s: WorkflowStep): Written => {
     // Nobody is in it yet, so an example takes their place and shows which columns are still to come.
     const reader: Reader = contact ? base : { ...base, ctx: { ...base.ctx, contact: SOMEONE } }

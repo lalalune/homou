@@ -207,7 +207,7 @@ describe('telling people from machines', () => {
 describe('connecting', () => {
   it('fills in the right permissions at Cloudflare', () => {
     const p = new URL(TOKEN_URL).searchParams
-    expect(JSON.parse(p.get('permissionGroupKeys')!)).toEqual([{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }, { key: 'zone', type: 'read' }])
+    expect(JSON.parse(p.get('permissionGroupKeys')!)).toEqual([{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }, ...['zone', 'dns', 'zone_settings', 'registrar_domains'].map(key => ({ key, type: 'edit' }))])
     expect([p.get('accountId'), p.get('zoneId'), p.get('name')]).toEqual(['*', 'all', 'Homou'])
   })
   it('says in plain words what is wrong with a token', async () => {
@@ -333,6 +333,15 @@ describe('collecting', () => {
     expect(events(mail.id)).toHaveLength(1_203)
     expect(waiting()).toBe(0)
   })
+  it('collects long answers a few at a time, so that they are never too much for the page', async () => {
+    const DB = store(), add = DB.prepare("insert into events (kind, at, data) values ('long', ?, ?)"), got: number[] = [], pulls = { n: 0 }
+    cloud.onPulled<{ i: number }>('long', async item => { got.push(item.data.i) })
+    for (let i = 0; i < 30; i++) add.run(Date.now(), JSON.stringify({ i, text: 'x'.repeat(190_000) }))
+    fake.trouble = path => { if (path.startsWith('/sync/pull')) pulls.n++; return null }
+    await cloud.checkCloud()
+    fake.trouble = null
+    expect([got, waiting(), pulls.n]).toEqual([Array.from({ length: 30 }, (_, i) => i), 0, 3])
+  })
   it('turns emails off for someone who unsubscribes with one click', async () => {
     const mail = await sent()
     expect(mail.out.headers!['List-Unsubscribe']).toContain(`<${cloud.cloudUrl()}/u/${mail.token}>`)
@@ -388,6 +397,15 @@ describe('collecting', () => {
     doc = null
     cloud.queuePush()
     await vi.waitFor(() => expect(docs()).not.toHaveProperty('test'))
+  })
+  it('sends a lot at once in parts, so nothing is too long for the page', async () => {
+    const big = ['big-1', 'big-2', 'big-3']
+    for (const key of big) cloud.onPush(key, () => 'x'.repeat(400_000))
+    await cloud.checkCloud()
+    expect(cloud.cloudStatus().problem).toBeNull()
+    expect(store().prepare("select count(*) n from docs where key like 'big-%' and length(value) > 400000").get()).toEqual({ n: 3 })
+    for (const key of big) cloud.onPush(key, () => null)
+    await cloud.checkCloud()
   })
 })
 

@@ -3,17 +3,17 @@ import type { Segment, SegmentView } from '../../shared/types.ts'
 import { companies, contacts, db, opportunities, pipelines, projects, segments } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
-import { slugify } from './projects.ts'
+import { chosenProject, projectThere, slugify } from './projects.ts'
 import { foundIn, inOrder } from './search.ts'
 
-export type SegmentInput = Partial<Omit<Segment, 'id' | 'createdAt' | 'updatedAt'>>
+export type SegmentInput = Partial<Omit<Segment, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'>>
 
 const HAYSTACK = sql`${segments.name} || ' ' || ${segments.slug} || ' ' || coalesce(${segments.icpSummary}, '') || ' ' || coalesce(${segments.disqualifiers}, '') || ' ' || coalesce(${segments.notes}, '')`
 const STATUS_ORDER = sql`case ${segments.status} when 'active' then 0 when 'testing' then 1 when 'paused' then 2 else 3 end`
 
 function toViews(rows: Segment[]): SegmentView[] {
   if (!rows.length) return []
-  const projectNames = new Map(db.select({ id: projects.id, name: projects.name }).from(projects).all().map(r => [r.id, r.name]))
+  const projectNames = new Map(db.select({ id: projects.id, name: projects.name }).from(projects).where(isNull(projects.deletedAt)).all().map(r => [r.id, r.name]))
   const pipelineNames = new Map(db.select({ id: pipelines.id, name: pipelines.name }).from(pipelines).all().map(r => [r.id, r.name]))
   const companyCounts = new Map(db.select({ id: companies.segmentId, n: sql<number>`count(*)` }).from(companies).where(isNotNull(companies.segmentId)).groupBy(companies.segmentId).all().map(r => [r.id, r.n]))
   const contactCounts = new Map(db.select({ id: contacts.segmentId, n: sql<number>`count(*)` }).from(contacts).where(isNotNull(contacts.segmentId)).groupBy(contacts.segmentId).all().map(r => [r.id, r.n]))
@@ -31,13 +31,30 @@ function toViews(rows: Segment[]): SegmentView[] {
 
 function assertLinks(input: Pick<SegmentInput, 'projectId' | 'pipelineId'>) {
   if (input.projectId) {
-    const p = db.select({ id: projects.id }).from(projects).where(eq(projects.id, input.projectId)).get()
+    const p = db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, input.projectId), isNull(projects.deletedAt))).get()
     if (!p) throw notFound('Project')
   }
   if (input.pipelineId) {
     const p = db.select({ id: pipelines.id }).from(pipelines).where(eq(pipelines.id, input.pipelineId)).get()
     if (!p) throw notFound('Pipeline')
   }
+}
+
+type Groups = { projectId?: string | null; segmentId?: string | null }
+export function inGroups<T extends Groups>(input: T, before?: Groups, near: (string | null | undefined)[] = []): T {
+  const { projectId, segmentId } = input
+  if (before && projectId === undefined && segmentId === undefined) return input
+  if (projectId && projectId !== before?.projectId && !db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get()) throw notFound('Project')
+  const projectOf = (id: string) => db.select({ id: projects.id }).from(segments).leftJoin(projects, and(eq(projects.id, segments.projectId), isNull(projects.deletedAt))).where(eq(segments.id, id)).get()
+  const segment = segmentId ? projectOf(segmentId) : null
+  if (segmentId && !segment) throw notFound('Segment')
+  if (projectId !== undefined) {
+    if (segment?.id && segment.id !== projectId) throw new AppError('That segment belongs to another project')
+    const left = segmentId === undefined && before?.segmentId ? projectOf(before.segmentId)?.id : null
+    return left && left !== projectId ? { ...input, segmentId: null } : input
+  }
+  if (segment?.id) return { ...input, projectId: segment.id }
+  return before ? input : { ...input, projectId: chosenProject() ?? near.map(projectThere).find(Boolean) ?? null }
 }
 
 export type SegmentQuery = {
@@ -85,14 +102,13 @@ export function createSegment(input: SegmentInput): SegmentView {
     demandScore: input.demandScore ?? null,
     aeoScore: input.aeoScore ?? null,
     notes: input.notes?.trim() || null,
-    deletedAt: null,
   }).returning().get()
-  changed('segments', 'projects')
+  changed('segments', 'projects', 'me')
   return getSegment(row.id)
 }
 
 export function updateSegment(id: string, input: SegmentInput): SegmentView {
-  getSegment(id)
+  const before = getSegment(id)
   assertLinks(input)
   const values: Partial<Segment> = {}
   if (input.name !== undefined) {
@@ -113,10 +129,13 @@ export function updateSegment(id: string, input: SegmentInput): SegmentView {
   if (input.demandScore !== undefined) values.demandScore = input.demandScore ?? null
   if (input.aeoScore !== undefined) values.aeoScore = input.aeoScore ?? null
   if (input.notes !== undefined) values.notes = input.notes?.trim() || null
-  if (input.deletedAt !== undefined) values.deletedAt = input.deletedAt ?? null
+  const moved = values.projectId && values.projectId !== before.projectId ? values.projectId : null
   if (Object.keys(values).length) {
-    db.update(segments).set(values).where(eq(segments.id, id)).run()
-    changed('segments', 'projects')
+    db.transaction(tx => {
+      tx.update(segments).set(values).where(eq(segments.id, id)).run()
+      if (moved) for (const table of [contacts, companies, opportunities] as const) tx.update(table as typeof contacts).set({ projectId: moved }).where(eq(table.segmentId, id)).run()
+    })
+    changed('segments', 'projects', ...(moved ? ['contacts', 'companies', 'opportunities'] : []))
   }
   return getSegment(id)
 }
@@ -131,8 +150,10 @@ export function setSegmentStatus(id: string, input: { status: Segment['status'];
   return getSegment(id)
 }
 
-export function deleteSegment(id: string): void {
-  const { changes } = db.delete(segments).where(eq(segments.id, id)).run()
+function setAway(id: string, deletedAt: number | null) {
+  const { changes } = db.update(segments).set({ deletedAt }).where(eq(segments.id, id)).run()
   if (!changes) throw notFound('Segment')
-  changed('segments', 'projects', 'companies', 'contacts', 'opportunities')
+  changed('segments', 'projects', 'companies', 'contacts', 'opportunities', 'me')
 }
+export function deleteSegment(id: string): void { getSegment(id); setAway(id, Date.now()) }
+export function bringBackSegment(id: string): SegmentView { setAway(id, null); return getSegment(id) }

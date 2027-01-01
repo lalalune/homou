@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { and, desc, eq, lte, or, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { decodeCsv } from '../../shared/csv.ts'
 import * as input from '../../shared/inputs.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { ActivityView } from '../../shared/types.ts'
@@ -106,12 +107,12 @@ crm.post('/contacts/import-csv', async c => {
     return c.json(await csv.importContactsCsv(b.csv, { tags: b.tags, updateExisting: b.updateExisting, source: b.source }))
   }
   const tagsList = c.req.query('tags')?.split(',').map(t => t.trim()).filter(Boolean)
-  return c.json(await csv.importContactsCsv(await c.req.text(), { tags: tagsList, updateExisting: c.req.query('updateExisting') === 'true', source: c.req.query('source') }))
+  return c.json(await csv.importContactsCsv(decodeCsv(await c.req.arrayBuffer()), { tags: tagsList, updateExisting: c.req.query('updateExisting') === 'true', source: c.req.query('source') }))
 })
-crm.get('/contacts/export.csv', c => {
+crm.get('/contacts/export.csv', async c => {
   c.header('Content-Type', 'text/csv; charset=utf-8')
   c.header('Content-Disposition', 'attachment; filename="contacts.csv"')
-  return c.body(csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId'), who: c.req.query('who') }))
+  return c.body(await csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId'), who: c.req.query('who') }))
 })
 const many = ids.extend({ channel: z.enum(['sms', 'email']), subject: z.string().max(500).optional(), body: z.string().max(20_000), html: z.string().max(500_000).optional(), fromNumbers: z.array(z.string().max(20)).max(100).optional(), offer: z.boolean().optional() })
 crm.post('/contacts/message/check', async c => c.json(bulk.checkMany(await body(c, many))))
@@ -139,14 +140,14 @@ crm.post('/companies/import-csv', async c => {
   const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
   if (isJsonBody) {
     const b = await body(c, z.object({ csv: z.string().min(1), updateExisting: z.boolean().optional() }))
-    return c.json(csv.importCompaniesCsv(b.csv, { updateExisting: b.updateExisting }))
+    return c.json(await csv.importCompaniesCsv(b.csv, { updateExisting: b.updateExisting }))
   }
-  return c.json(csv.importCompaniesCsv(await c.req.text(), { updateExisting: c.req.query('updateExisting') === 'true' }))
+  return c.json(await csv.importCompaniesCsv(decodeCsv(await c.req.arrayBuffer()), { updateExisting: c.req.query('updateExisting') === 'true' }))
 })
-crm.get('/companies/export.csv', c => {
+crm.get('/companies/export.csv', async c => {
   c.header('Content-Type', 'text/csv; charset=utf-8')
   c.header('Content-Disposition', 'attachment; filename="companies.csv"')
-  return c.body(csv.exportCompaniesCsv({ search: c.req.query('search'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId') }))
+  return c.body(await csv.exportCompaniesCsv({ search: c.req.query('search'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId') }))
 })
 crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search', 'projectId', 'segmentId'), limit: num(c, 'limit') })))
 crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website', 'domain'))))

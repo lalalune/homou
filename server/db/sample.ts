@@ -8,6 +8,7 @@ import { createContact, eraseContacts } from '../services/contacts.ts'
 import { ensureConversation } from '../services/conversations.ts'
 import { createOpportunity, listPipelines, updateOpportunity } from '../services/opportunities.ts'
 import { createNote, createTask } from '../services/tasks.ts'
+import { forgetNews } from '../services/trash.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { getAccount, getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { addSampleAutomations, removeSampleAutomations, stageAt } from './sample-automations.ts'
@@ -99,12 +100,14 @@ export function addSampleData() {
 /** Removes only the made-up people and companies. Anything you added stays. */
 export function removeSampleData() {
   // For good, also the ones you deleted yourself. They were never real.
-  eraseContacts(withDeleted(() => db.select({ id: contacts.id }).from(contacts).where(eq(contacts.sample, true)).all()).map(c => c.id))
+  const people = withDeleted(() => db.select({ id: contacts.id }).from(contacts).where(eq(contacts.sample, true)).all()).map(c => c.id)
+  forgetNews(people)
+  eraseContacts(people)
   removeSampleAutomations()
   for (const id of getSetting<string[]>('sample_companies') ?? []) {
     const inUse = withDeleted(() => db.select({ id: contacts.id }).from(contacts).where(eq(contacts.companyId, id)).get())
     if (!inUse) db.delete(companies).where(eq(companies.id, id)).run()
   }
   removeSetting('sample_companies')
-  changed('workflows', 'emails', 'companies', 'activities', 'dashboard', 'reports')
+  changed('workflows', 'emails', 'companies', 'activities', 'notifications', 'dashboard', 'reports')
 }

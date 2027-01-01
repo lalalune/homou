@@ -177,3 +177,11 @@ export function warmupCodes(subject: string, text: string, { name, address }: Pe
   for (const w of sure) if (PAIR.test(w) && `${name} ${address}`.toLowerCase().replace(/[ ._]/g, '-').includes(w)) sure.delete(w)
   return { sure: [...sure], maybe: [...new Set(at)].filter(w => !sure.has(w)) }
 }
+
+const DATED_QUOTE = ['Am {} schrieb\\b[^\\n]{0,200}', 'Le {} a écrit\\s?', 'El {} escribió', 'Il {} ha scritto', 'Op {} schreef\\b[^\\n]{0,200}', 'Em {} escreveu'].map(q => q.replace('{}', '(?=[^\\n]{0,60}\\d).{5,200}?')).join('|')
+const QUOTE = new RegExp(String.raw`^(On .{5,200}?\s?wrote:|(?:${DATED_QUOTE}):|-{2,}\s?(?:Original Message|Ursprüngliche Nachricht|Message d'origine|Mensaje original|Messaggio originale|Oorspronkelijk bericht|Mensagem original)\s?-{2,}|_{20,}\r?\n(?:From|Von|De|Da|Van)\s?:|(?:From|Von|De|Da|Van)\s?: [^\n]+\n(?:Sent|Gesendet|Envoyé|Enviado|Inviato|Verzonden)\s?: [^\n]+)\s*$`, 'ms')
+export function withoutQuote(text: string) {
+  const at = text.search(QUOTE)
+  const kept = at > 0 ? text.slice(0, at).trim() : ''
+  return kept || text.trim()
+}

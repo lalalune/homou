@@ -110,8 +110,22 @@
     {
       "idx": 15,
       "version": "6",
-      "when": 1798604741483,
-      "tag": "0015_agentic_projects_segments_locks",
+      "when": 1798564598083,
+      "tag": "0015_websites_and_forms",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798615577348,
+      "tag": "0016_email_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798760730057,
+      "tag": "0017_agentic_projects_segments_locks",
       "breakpoints": true
     }
   ]

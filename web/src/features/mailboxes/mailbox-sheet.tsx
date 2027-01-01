@@ -22,7 +22,8 @@ import { api } from '@/lib/api'
 import { ago, plural } from '@/lib/format'
 import { putBack, queryClient as qc, useAccount, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { LIST, patchMailbox } from './data'
+import { isLookedInto, LIST, patchMailbox } from './data'
+import { ResendReplies, UpdateLogin } from './mail-login'
 import { Amount, Block, Chip, Field, tagsOf, Toggle, Words } from './mailbox-parts'
 import { DOT, offText, stateOf } from './mailbox-state'
 
@@ -51,7 +52,7 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
   // A teammate's own shows their name and signature until it gets others.
   const person = usePeople().by(m.memberId), set = (patch: Partial<MailboxView>) => void patchMailbox(m.id, patch), { tone, text } = stateOf(m), { sent, replied, bounced } = m.stats30d
   // What needs doing comes first. It stays where it was once it is done.
-  const [toFix] = useState(!!m.dns && !(m.dns.spf && m.dns.dkim && m.dns.dmarc && m.dns.mx)), rests = !m.paused && !m.problem && (m.restUntil ?? 0) > Date.now()
+  const [toFix] = useState(!!m.dns && !(m.dns.spf && m.dns.dkim !== false && m.dns.dmarc && m.dns.mx)), most = m.provider === 'google' ? 500 : 10_000, rests = !m.paused && !m.problem && (m.restUntil ?? 0) > Date.now()
   const [more, setMore] = useState(m.skipWords.length > 0 || m.importDays > 0)
   return (
     <>
@@ -59,7 +60,8 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
         <SheetTitle className="truncate pr-8" title={m.email}>{m.email}</SheetTitle>
         <SheetDescription className="mt-0.5 flex items-start gap-1.5 pr-6 text-[13px]"><span aria-hidden className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', DOT[tone])} /><span className="text-pretty">{text}</span></SheetDescription>
         <SignInAgain mailbox={m} size="sm" className="mt-3" />
-        {m.fix && m.fix !== 'sign_in' && <div className="mt-3"><Away href={m.fix.url}>{m.fix.label}</Away></div>}
+        {typeof m.fix === 'object' && m.fix && <div className="mt-3"><Away href={m.fix.url}>{m.fix.label}</Away></div>}
+        {m.fix === 'credentials' && <div className="mt-3"><UpdateLogin id={m.id} variant="default" /></div>}
         {!m.problem && ((m.paused && m.pausedReason) || rests) && <Button size="sm" variant="outline" className="mt-3" onClick={() => set({ paused: false, pausedReason: null, restUntil: null })}>{rests ? 'Try again now' : 'Carry on'}</Button>}
       </header>
       <div className="space-y-8 px-5 py-5">
@@ -68,25 +70,26 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
           <Count label="Sent in 30 days">{sent.toLocaleString()}</Count><Count label="Replied">{replied.toLocaleString()}</Count><Count label="Bounced">{bounced.toLocaleString()}</Count>
         </dl>
         {toFix && <Delivery mailbox={m} />}
+        {m.provider === 'resend' && <Block title="Replies and bounces"><ResendReplies mailbox={m} /></Block>}
         <Block title="Sender" note="What people see when an email comes from here.">
           <Field label="Name">{id => <FieldInput id={id} kind="text" value={m.name} placeholder={person?.name || account?.ownerName || 'Your name'} onChange={v => set({ name: (v ?? '').trim() })} />}</Field>
           <SignatureField mailbox={m} set={set} />
-          <Field label="Replies go to" hint={m.answersLost ? <span className="text-warning">This address is not connected here, so its replies cannot be counted. People who reply still get your follow-ups.</span> : m.replyTo ? 'Replies are read there and counted for this mailbox.' : 'Leave it empty to get them right here.'}>{id => <FieldInput id={id} kind="email" value={m.replyTo} placeholder={m.email} onChange={v => set({ replyTo: v?.trim().toLowerCase() || null, answersLost: false })} />}</Field>
+          <Field label="Replies go to" hint={m.answersLost && m.replyTo ? <span className="text-warning">This address is not connected here, so its replies cannot be counted. People who reply still get your follow-ups.</span> : m.replyTo ? 'Replies are read there and counted for this mailbox.' : m.readsMail ? 'Leave it empty to get them right here.' : 'They do not come in here. Give another mailbox of yours, so they are counted.'}>{id => <FieldInput id={id} kind="email" value={m.replyTo} placeholder={m.email} onChange={v => set({ replyTo: v?.trim().toLowerCase() || null, answersLost: false })} />}</Field>
         </Block>
         <Block title="Emails from automations" note={`Emails you write by hand are not limited.${m.otherToday ? ` ${plural(m.otherToday, 'other email')} went out from here today.` : ''}`}>
           <Toggle label="Automations send from here" checked={!m.paused} onChange={on => set({ paused: !on, pausedReason: null, ...(on && { restUntil: null }) })} hint={<>{m.automations ? `${plural(m.automations, 'automation uses', 'automations use')} it.` : 'No automation uses it yet. You pick mailboxes in its settings.'}<span className="mt-1 block">{offText(m)}</span></>} />
-          <Field label="Most a day" hint={m.dailyLimit > 50 ? 'More than 50 a day from one address often ends up in spam. Adding a mailbox is safer.' : '30 to 50 is safe for a mailbox that has been in use for a while.'}>{id => <Amount id={id} value={m.dailyLimit} min={1} max={500} unit="emails" onSave={dailyLimit => set({ dailyLimit })} />}</Field>
+          <Field label="Most a day" hint={m.dailyLimit > 50 ? 'More than 50 a day from one address often ends up in spam. Adding a mailbox is safer.' : '30 to 50 is safe for a mailbox that has been in use for a while.'}>{id => <Amount id={id} value={m.dailyLimit} min={1} max={most} unit="emails" onSave={dailyLimit => set({ dailyLimit })} />}</Field>
           <Toggle label="Start slowly" checked={m.rampUp} onChange={rampUp => set({ rampUp })} hint={rampText(m)} />
           {m.rampUp && (
             <div className="flex flex-wrap gap-4">
-              <Field label="On the first day">{id => <Amount id={id} value={m.rampStart} min={1} max={500} unit="emails" onSave={rampStart => set({ rampStart })} />}</Field>
+              <Field label="On the first day">{id => <Amount id={id} value={m.rampStart} min={1} max={most} unit="emails" onSave={rampStart => set({ rampStart })} />}</Field>
               <Field label="More each day it sends">{id => <Amount id={id} value={m.rampStep} min={1} max={100} unit="emails" onSave={rampStep => set({ rampStep })} />}</Field>
             </div>
           )}
           <Pause gapMin={m.gapMin} gapExtra={m.gapExtra} set={set} />
         </Block>
         <Block title="Tags" note="To find mailboxes again, and to pick them for an automation together."><Words label="Add a tag" value={m.tags} placeholder="Add a tag, such as sales" ideas={tagsOf(all)} onChange={tags => set({ tags })} /></Block>
-        <InboxCheck mailbox={m} all={all} />
+        {m.provider !== 'resend' && <InboxCheck mailbox={m} all={all} />}
         {!toFix && <Delivery mailbox={m} />}
         <Block title="In the CRM" note={m.main ? 'Everyday email to someone new goes out from here.' : 'Replies always go out from the address people wrote to.'} action={!m.main && (!m.memberId || m.memberId === FIRST_ID) && <Button variant="outline" size="sm" title="Everyday email to someone new goes out from the main one" onClick={() => void patchMailbox(m.id, { main: true })}>Make it the main one</Button>}><MailboxPeople account={m} /><AccountUses account={m} />
           {m.syncMail && (
@@ -101,7 +104,8 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
         </Block>
       </div>
       <footer className="mt-auto flex items-center gap-2 border-t px-5 py-3">
-        <p className="mr-auto text-[13px] text-muted-foreground">{m.lastSyncAt ? `New mail checked ${ago(m.lastSyncAt)}` : 'Not checked yet'}</p>
+        <p className="mr-auto text-[13px] text-muted-foreground">{isLookedInto(m) && (m.lastSyncAt ? `New mail checked ${ago(m.lastSyncAt)}` : 'Not checked yet')}</p>
+        {m.provider !== 'google' && m.fix !== 'credentials' && <UpdateLogin id={m.id} label="Change the login" />}
         <Disconnect account={m} onDone={onClose} />
       </footer>
     </>
@@ -199,7 +203,7 @@ const WHERE: Record<Landed, [tone: string, text: string]> = {
 }
 /** One real email to the owner's other mailboxes, to see which tab each of them puts it in. */
 function InboxCheck({ mailbox: m, all }: { mailbox: MailboxView; all: MailboxView[] }) {
-  const { data: automations } = useWorkflows(), [picked, setPicked] = useState<string | null>(null), others = all.filter(x => x.id !== m.id && x.connected && !x.problem)
+  const { data: automations } = useWorkflows(), [picked, setPicked] = useState<string | null>(null), others = all.filter(x => x.id !== m.id && x.provider === 'google' && x.connected && !x.problem)
   // The ones this mailbox sends come first.
   const uses = (w: WorkflowSummary) => Number(boxesOf(w.settings.email, all).includes(m.id))
   const emails = (automations ?? []).toSorted((a, b) => uses(b) - uses(a)).flatMap(w => emailSteps(w.draft).flatMap(({ step: s, name }) => wordingsOf(s).flatMap((v, n, every) => (w.wordingsOff.includes(`${s.id}/${v.id}`) || !v.html.replace(/<[^>]*>|&nbsp;/g, '').trim() ? [] : [{ key: `${w.id} ${s.id} ${v.id}`, look: { ...DEFAULT_EMAIL, ...w.settings.email }, ask: { workflowId: w.id, stepId: s.id, wordingId: v.id }, name: `${w.name}, ${name}${every.length > 1 ? ` ${wordingLetter(n)}` : ''}` }]))))
@@ -207,12 +211,12 @@ function InboxCheck({ mailbox: m, all }: { mailbox: MailboxView; all: MailboxVie
   const start = useMutation({ mutationFn: () => api.post<MailboxView>(`/mailboxes/${m.id}/inbox-check`, chosen.ask), onSuccess: saved => qc.setQueryData<MailboxView[]>(LIST, old => old?.map(x => (x.id === m.id ? saved : x))) })
   return (
     <Block title="Where its emails land" note="Sends one real email from here to your other mailboxes and shows which tab each puts it in. It only says something about your own inboxes, and it is not counted anywhere.">
-      {!others.length ? <p className="text-[13px] text-muted-foreground">Connect another mailbox to use this.</p>
+      {!others.length ? <p className="text-[13px] text-muted-foreground">Connect another mailbox at Google to use this.</p>
         : automations && !chosen ? <p className="text-[13px] text-muted-foreground">There is no email to send yet. <Link to="/workflows/new" className="text-foreground underline underline-offset-4">Write one in an automation</Link> first.</p>
         : chosen && (
           <div className="flex flex-wrap gap-2">
             <Select value={chosen.key} onValueChange={setPicked}><SelectTrigger aria-label="Which email" className="min-w-0 flex-1 basis-56 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"><SelectValue /></SelectTrigger><SelectContent className="max-w-(--radix-select-trigger-width)">{emails.map(e => <SelectItem key={e.key} value={e.key}>{e.name}</SelectItem>)}</SelectContent></Select>
-            <Button variant="outline" disabled={start.isPending || going || !m.connected || m.fix === 'sign_in'} onClick={() => start.mutate()}>{start.isPending && <Spinner />}{`Send to ${plural(Math.min(others.length, 10), 'mailbox', 'mailboxes')}`}</Button>
+            <Button variant="outline" disabled={start.isPending || going || !m.connected || m.fix === 'sign_in' || m.fix === 'credentials'} onClick={() => start.mutate()}>{start.isPending && <Spinner />}{`Send to ${plural(Math.min(others.length, 10), 'mailbox', 'mailboxes')}`}</Button>
           </div>
         )}
       {chosen && (chosen.look.trackOpens || chosen.look.trackClicks) && <p className="text-[13px] text-pretty text-muted-foreground">It goes without tracking opens and clicks. With them, emails end up in Promotions more often.</p>}
@@ -233,23 +237,31 @@ function InboxCheck({ mailbox: m, all }: { mailbox: MailboxView; all: MailboxVie
   )
 }
 /** What other mail servers look up. Each one says what it is for, and how to fix it when it is missing. */
-function Delivery({ mailbox: { id, email, dns } }: { mailbox: MailboxView }) {
+function Delivery({ mailbox: { id, email, dns, provider } }: { mailbox: MailboxView }) {
   const domain = email.split('@')[1]
   const check = useMutation({
     mutationFn: () => api.post<MailboxView>(`/mailboxes/${id}/check`),
     onSuccess: saved => { qc.setQueryData<MailboxView[]>(LIST, old => old?.map(m => (m.id === id ? saved : m))); if (saved.dns?.checkedAt === dns?.checkedAt) toast.error('Could not look it up. Check your internet connection.'); else toast.success('Checked') },
   })
-  const rows: [ok: boolean | undefined, good: string, bad: string, fix: ReactNode][] = [
-    [dns?.spf, 'Google may send for this domain', 'Nothing says that Google may send for this domain', <>Where you bought {domain}, add a TXT record for the domain itself. If one starts with v=spf1 already, only add the part with Google to it. (SPF)<CopyLine text="v=spf1 include:_spf.google.com ~all" label="Copy the record" /></>],
-    [dns?.dkim, 'Emails are signed', 'Emails are not signed', <>In <Out href="https://admin.google.com/ac/apps/gmail/authenticateemail">Google Admin</Out> choose {domain}, make a new record, add it where you bought the domain, then choose Start authentication. (DKIM)</>],
+  type Look = [ok: boolean | undefined | null, good: string, bad: string, fix: ReactNode]
+  const atResend = <Out href="https://resend.com/domains">Resend</Out>, looks: Record<MailboxView['provider'], { spf: Look; dkim: Look; mx: ReactNode }> = {
+    google: { spf: [dns?.spf, 'Google may send for this domain', 'Nothing says that Google may send for this domain', <>Where you bought {domain}, add a TXT record for the domain itself. If one starts with v=spf1 already, only add the part with Google to it. (SPF)<CopyLine text="v=spf1 include:_spf.google.com ~all" label="Copy the record" /></>],
+      dkim: [dns?.dkim, 'Emails are signed', 'Emails are not signed', <>In <Out href="https://admin.google.com/ac/apps/gmail/authenticateemail">Google Admin</Out> choose {domain}, make a new record, add it where you bought the domain, then choose Start authentication. (DKIM)</>], mx: <>Add an MX record for {domain} that points to Google.<CopyLine text="smtp.google.com" label="Copy the address" /></> },
+    resend: { spf: [dns?.spf, 'Resend may send for this domain', 'Nothing says that Resend may send for this domain', <>Open {domain} at {atResend} and add the records it shows. (SPF)</>],
+      dkim: [dns?.dkim, 'Emails are signed', 'Emails are not signed', <>Open {domain} at {atResend} and add the record that starts with resend._domainkey. (DKIM)</>], mx: <>Add an MX record for {domain} that points to where its email comes in.</> },
+    smtp: { spf: [dns?.spf, 'There is a list of who may send for this domain', 'Nothing says who may send for this domain', <>Your mail provider has a TXT record for it that starts with v=spf1. Add it where you bought {domain}. (SPF)</>],
+      dkim: [dns?.dkim, 'Emails are signed', 'Emails are not signed', <>Switch on signing at your mail provider and add the record it shows. (DKIM)</>], mx: <>Add an MX record for {domain} that points to your mail provider.</> },
+  }
+  const { spf, dkim, mx } = looks[provider], rows = [
+    spf, dkim,
     [dns?.dmarc, 'There is a rule for fake emails', 'There is no rule for fake emails', <>Add a TXT record named _dmarc. Gmail and Outlook ask for one. (DMARC)<CopyLine text="v=DMARC1; p=none" label="Copy the record" /></>],
-    [dns?.mx, 'Replies arrive', 'Replies cannot arrive', <>Add an MX record for {domain} that points to Google.<CopyLine text="smtp.google.com" label="Copy the address" /></>],
-  ]
+    [dns?.mx, 'Replies arrive', 'Replies cannot arrive', mx],
+  ] satisfies Look[]
   return (
     <Block title="Getting into the inbox" note={dns ? `What other mail servers check about ${domain}. Looked up ${ago(dns.checkedAt)}.` : `What other mail servers check about ${domain}.`} action={<Button variant="outline" size="sm" disabled={check.isPending} onClick={() => check.mutate()}>{check.isPending && <Spinner />}Check now</Button>}>
       {dns && (
         <ul className="divide-y rounded-lg border">
-          {rows.map(([ok, good, bad, fix]) => <li key={good} className="flex items-start gap-2.5 px-3 py-2.5 text-[13px]">{ok ? <Check aria-label="Good" className="mt-0.5 size-4 shrink-0 text-success" /> : <TriangleAlert aria-label="To fix" className="mt-0.5 size-4 shrink-0 text-warning" />}<div className="min-w-0 flex-1"><p className={cn(!ok && 'font-medium')}>{ok ? good : bad}</p>{!ok && <div className="mt-0.5 text-pretty text-muted-foreground">{fix}</div>}</div></li>)}
+          {rows.filter(([ok]) => ok !== null).map(([ok, good, bad, fix]) => <li key={good} className="flex items-start gap-2.5 px-3 py-2.5 text-[13px]">{ok ? <Check aria-label="Good" className="mt-0.5 size-4 shrink-0 text-success" /> : <TriangleAlert aria-label="To fix" className="mt-0.5 size-4 shrink-0 text-warning" />}<div className="min-w-0 flex-1"><p className={cn(!ok && 'font-medium')}>{ok ? good : bad}</p>{!ok && <div className="mt-0.5 text-pretty text-muted-foreground">{fix}</div>}</div></li>)}
         </ul>
       )}
     </Block>

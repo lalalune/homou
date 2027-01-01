@@ -13,6 +13,7 @@ import { AppError, notConnected } from '../lib/errors.ts'
 import { otherKey } from '../lib/keys.ts'
 import { getAccount, getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
+import { knowledgeFor } from '../services/knowledge.ts'
 import { alone, memberOf, team } from '../services/members.ts'
 import { aiChanged, anyConnected, cannotUseTools, driverFor, isConnected, keeping, modelsView, modeOf, runName, setProblem, stateOf, stillOn, target, whyOff, type Target } from './companies.ts'
 import { findClaudeCode } from './claude-code.ts'
@@ -31,6 +32,7 @@ export type AskOptions = {
   kind: AiRun['kind']
   title?: string
   contactId?: string | null
+  knowledge?: false | (string | undefined)[]
 }
 export type AskResult<T> = T & { runId: string; costUsd: number }
 export type AgentRunOptions = { task?: string; contactId?: string | null; opportunityId?: string | null; appointmentId?: string | null; messageId?: string | null; depth?: number; test?: boolean; tools?: AgentToolSetting[] }
@@ -187,7 +189,7 @@ async function inTurn<T>(line: Line, signal: AbortSignal | undefined, fn: () => 
 }
 
 export type Usage = { inputTokens: number; outputTokens: number; costUsd: number; valueUsd: number }
-export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'maxTurns' | 'signal'>> & {
+export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'rush' | 'maxTurns' | 'signal'>> & {
   model?: ModelChoice
   /** Whose question it is, by id. Left out: whoever asks right now. */
   who?: string
@@ -263,11 +265,12 @@ export function addUsage(id: string, usage: Usage) {
 
 /** What people call the company whose model this was. */
 const modelName = (model: string | null) => COMPANY[companyOf(model ?? '') ?? 'claude'].name
-async function ask({ system, prompt, model = 'smart', kind, title, contactId, schema, effort, timeoutMs }: AskOptions & { schema?: z.ZodType; effort?: ModelRequest['effort']; timeoutMs?: number }) {
+async function ask({ system, prompt: task, model = 'smart', kind, title, contactId, knowledge = [task.slice(-1000)], schema, effort, timeoutMs }: AskOptions & { schema?: z.ZodType; effort?: ModelRequest['effort']; timeoutMs?: number }) {
   assertReady({ background: kind === 'workflow', model })
+  const { notes, found } = knowledge ? knowledgeFor(...knowledge) : { notes: '', found: '' }, prompt = [found, task].filter(Boolean).join('\n\n')
   const run = openRun({ kind, title, contactId, prompt, model: runName(model) })
   try {
-    const call = () => callModel({ system: [basePrompt(), system].filter(Boolean).join('\n\n'), prompt: kind === 'workflow' ? prompt : [whoAsks(), prompt].filter(Boolean).join('\n\n'), model, schema, effort, timeoutMs, urgent: kind !== 'workflow', onUsage: u => addUsage(run.id, u) })
+    const call = () => callModel({ system: [basePrompt(), notes, system].filter(Boolean).join('\n\n'), prompt: kind === 'workflow' ? prompt : [whoAsks(), prompt].filter(Boolean).join('\n\n'), model, schema, effort, timeoutMs, urgent: kind !== 'workflow', onUsage: u => addUsage(run.id, u) })
     let reply = await call(), data: unknown
     if (schema) {
       let parsed = schema.safeParse(reply.data)
@@ -286,7 +289,7 @@ async function ask({ system, prompt, model = 'smart', kind, title, contactId, sc
 }
 export const withoutStars = (text: string) => text.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '$1')
 /** One question, one text answer. Logged in ai_runs. Throws `not_connected` when no AI is set up. */
-export async function askText(options: AskOptions): Promise<AskResult<{ text: string }>> {
+export async function askText(options: AskOptions & { timeoutMs?: number }): Promise<AskResult<{ text: string }>> {
   const { text, runId, costUsd } = await ask(options)
   // It goes where text is shown or sent as it is, and some models mark words as bold whatever they are told.
   return { text: withoutStars(text), runId, costUsd }

@@ -15,7 +15,7 @@ import { ask, keeper } from '../lib/inside.ts'
 import { ROOT, WORKSPACE } from '../lib/paths.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { ownUrl } from '../providers/cloud.ts'
-import { accountIds, inAccount, mainAccount, state } from '../providers/google-auth.ts'
+import { connectedMailboxIds, mainEmailAccount, providerMailbox } from '../providers/email-adapter.ts'
 import { choiceOf, inOrder } from '../providers/twilio-setup.ts'
 import { phone } from '../providers/twilio.ts'
 import { notify } from './activity.ts'
@@ -29,8 +29,7 @@ import { cleanToken, createProject, emptyOut, listProjects, lookInside, NEWER, n
 import { partsOf, stopWatching, tableOf, TABLES, watchChanges, type Wire } from '../sync/tables.ts'
 
 mine.reach = () => {
-  const ids = accountIds()
-  return { phone: phone.connected() ? phone.from() : null, phones: inOrder().map(choiceOf), mail: Object.fromEntries(ids.map(id => [id, inAccount(id, state).email ?? 'a mailbox'])), everyday: mainAccount(), page: ownUrl(), claude: claudeStatus().connected }
+  return { phone: phone.connected() ? phone.from() : null, phones: inOrder().map(choiceOf), mail: Object.fromEntries(connectedMailboxIds().map(id => [id, providerMailbox(id).from() ?? 'a mailbox'])), everyday: mainEmailAccount(), page: ownUrl(), claude: claudeStatus().connected }
 }
 
 mine.tookOver = (from, missing, asked, older) => {

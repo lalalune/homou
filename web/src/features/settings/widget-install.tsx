@@ -11,7 +11,7 @@ import { CopyLink, shortUrl } from '@/features/calendar/booking-links'
 import { api } from '@/lib/api'
 import { ago, plural } from '@/lib/format'
 
-export function CopyText({ text, label = 'Copy', variant = 'outline', size = 'sm' }: { text: string | (() => Promise<string>); label?: string; variant?: 'default' | 'outline' | 'ghost'; size?: 'sm' | 'xs' }) {
+export function CopyText({ text, label = 'Copy', variant = 'outline', size = 'sm' }: { text: string | (() => Promise<string>); label?: string; variant?: 'default' | 'outline' | 'ghost'; size?: 'default' | 'sm' | 'xs' }) {
   const [done, setDone] = useState(false)
   const copy = async () => {
     try { await navigator.clipboard.writeText(typeof text === 'string' ? text : await text()); setDone(true); setTimeout(() => setDone(false), 1500) }

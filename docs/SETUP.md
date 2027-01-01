@@ -7,10 +7,15 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Claude](#claude)
 - [Supabase](#supabase)
 - [Google, with one or many inboxes](#google-with-one-or-many-inboxes)
+- [Other mailboxes](#other-mailboxes)
+- [Resend](#resend)
 - [Cloudflare](#cloudflare)
 - [Vercel](#vercel)
 - [Booking links](#booking-links)
 - [Website chat](#website-chat)
+- [Websites](#websites)
+- [Domains](#domains)
+- [Forms](#forms)
 - [Automations and cold email](#automations-and-cold-email)
 - [Twilio](#twilio)
 - [Phone numbers](#phone-numbers)
@@ -31,9 +36,11 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 |---|---|
 | Contacts, companies, opportunities, tasks, your calendar, files, reports, templates, import, export, backups | right here, with nothing connected |
 | Automations and planned messages | right here as [practice](#practice-mode). For real once what they send with is connected, and while this computer is on |
-| Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes) |
+| Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes). Email alone also with [any other mailbox](#other-mailboxes) or [Resend](#resend) |
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
-| Booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts one small page online, and the CRM stays on your computer |
+| Building websites and forms, and looking at them | right here, with nothing connected |
+| Putting them online, booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts small pages online, and the CRM stays on your computer |
+| A domain of your own | with [Cloudflare](#cloudflare), and a card on your account there if you buy it, see [Domains](#domains) |
 | Suggested replies, Ask AI, agents, everything AI writes | with an [AI](#claude) |
 | AI that searches the web | with an [AI](#claude) and [Perplexity](#perplexity) |
 | AI that reads a site you are signed in to, such as LinkedIn | with an [AI](#claude) and the Homou app, see [AI research](#ai-research) |
@@ -147,15 +154,46 @@ An app that Google has not checked itself takes 100 accounts in total. Need more
 
 It brings in the last 90 days of email with people who are already in your contacts. Whoever else writes comes in from then on, if you chose everybody. A teammate's own account brings in nothing from before.
 
+## Other mailboxes
+
+Email without Google: Proton, Fastmail, Zoho and every mail server that knows SMTP and IMAP. Go to **Settings > Connections > Other mailboxes**, choose where your mailbox is and type the password.
+
+- **Proton Mail:** install Proton Mail Bridge on the same computer and sign in there. Bridge comes with the paid plans. It shows a password of its own for your mailbox, and that one goes into Homou.
+- **Fastmail:** make an app password in the settings, under Privacy & Security.
+- **Zoho Mail:** switch IMAP on in the settings of Zoho Mail first. With your own domain its servers can have other names. Zoho shows them, and you change them under **More options**.
+- **Another mail server:** type the SMTP server and the IMAP server with their ports, as the help pages of your provider name them. Ports 465 and 993 use SSL/TLS, any other one STARTTLS, and you can change that under **More options**. Without an IMAP server it only sends.
+
+To change the password or a server later, open the mailbox and choose **Change the login**.
+
+New mail is looked for every two minutes, and right before a follow-up of an automation goes out. What came in before you connected it stays where it is, and nothing is marked, moved or deleted there. What you send from another mail app does not show up in Homou.
+
+Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. These mailboxes do not work while your CRM runs at Cloudflare, which opens no connection to a mail server. Microsoft takes no passwords any more, so Outlook does not work this way.
+
+## Resend
+
+Sends email from your own domain, for people who have an account there. Go to **Settings > Connections > Resend**.
+
+1. Add your domain at Resend, put its records where you bought the domain, and wait until it says "Verified".
+2. Make an API key with **Full access** and paste it here, with the address you write from.
+3. **Replies and bounces** come in once your CRM [runs online](#run-it-online), because Resend has to reach it. The card shows the address and the events for a webhook at Resend. Paste the signing secret that Resend shows for it. Until then, choose another mailbox of yours under **Replies go to**.
+
+Does the email of your domain come in at Cloudflare? Under **More options** the card has the code for an Email Worker that passes it on. What does not come in at Homou, it forwards to an inbox of yours, such as an email from somebody who is not in your contacts.
+
 ## Cloudflare
 
-Puts your booking links, website chat and email open tracking online. Customers cannot reach your computer, so these, and unsubscribe links, need a small place on the internet. It runs in your own Cloudflare account, on the free plan, and the CRM sets it up.
+Puts your websites, forms, booking links, website chat and email open tracking online. Customers cannot reach your computer, so these, and unsubscribe links, need a small place on the internet. It runs in your own Cloudflare account, on the free plan, and the CRM sets it up.
 
 1. Go to **Settings > Connections > Cloudflare** and click **Open Cloudflare**. Everything on that page is filled in. No account yet? Make one there first and confirm your email address.
 2. Choose **Continue to summary**, then **Create token**, and copy it.
 3. Paste it into the CRM and click **Connect**. It takes about a minute. A new address needs a few minutes more until it works everywhere.
 
 What runs there cannot reach into your CRM. It knows your booking times and random codes for links. What people book or write there waits until the CRM collects it.
+
+**Connected it a while ago?** Everything goes on, and you can put websites online with the token you have. Only domains need more than an older token allows. The CRM says so when you get there, with a list of what to add:
+
+1. Open [your tokens at Cloudflare](https://dash.cloudflare.com/profile/api-tokens), find the one for the CRM, open the menu next to it and choose **Edit**.
+2. To use a domain, add **Zone, Zone, Edit**, then **Zone, DNS, Edit** and **Zone, Zone Settings, Edit**. To buy one as well, add **Account, Registrar Domains, Admin**.
+3. Choose **Continue to summary**, then **Update token**. The token stays the same, so there is nothing to paste.
 
 **Right times while the computer is off:** click **Allow** on the same card, and your booking page looks at Google Calendar by itself.
 
@@ -193,6 +231,53 @@ A button on your website where people write to you. Their messages land in **Con
 4. Click **Check my website**. It looks for what phone companies want to see before you may text, and says what to add.
 
 The privacy policy and the terms are written for you from your business details. If your website has its own, enter their addresses instead.
+
+## Websites
+
+You build one without knowing anything about it, and it only needs Cloudflare once it goes online.
+
+1. Go to **Websites > New website** and choose **Help me make one**. Four short steps: your business, what visitors should do, what you offer, and a look. With an [AI](#claude) connected the texts are written for you. Without one you get a finished layout with your details in it.
+2. Click any text or picture to change it. **Add** has ready-made sections, **Look** changes colors and fonts everywhere at once. Everything is saved by itself, and nobody sees it yet.
+3. Click **Publish**. It says first what is missing, such as a link that leads nowhere, and takes you there. Prices, reviews and hours you did not fill in yet are not shown to anybody until you do. The first time takes about a minute.
+
+It then has a free address that ends in `workers.dev`, and you choose how it begins. Views cost nothing, however many there are. What you change later shows up after **Publish changes**. **Take offline** is in the same window. On a domain of your own, visitors then read "We will be back soon" with your phone number and email.
+
+**History**, in the menu of a website, has how it was: each time you published, before AI changed something, and before the first change of each day. You can go back to any of them.
+
+**You have a website already?** Bring in its files as a folder, a ZIP or one HTML file. **Code** shows every page as code, and Ask AI can change it when you say what you want.
+
+**Visitors** counts who comes, from where, and who called, wrote or booked. It sets no cookies, so it needs no notice. If you add Google Analytics or a Meta pixel, a notice shows up by itself.
+
+**Texting approval:** phone companies look at your website before you may text people in the US. **Texting approval check**, in the menu of a website, says what they would turn down and puts most of it right. It works for a website you have somewhere else too, and there you get the words to copy.
+
+## Domains
+
+A name like example.com for your website. Go to **Websites > Domains**.
+
+**Buy one.** Cloudflare sells it at the price it pays itself, and it belongs to your account there.
+
+1. Add a card to your Cloudflare account. The CRM has the link. Cloudflare may also want you to agree to its terms for domains once, on its own page.
+2. The token needs the permission **Registrar Domains**, see [Cloudflare](#cloudflare).
+3. Search for a name, look at the price for the first year and the years after, and click **Buy**. Only an owner can, and it cannot be given back.
+4. Cloudflare may send an email to confirm your address. Click the link in it, or the domain stops working after some days.
+
+**Use one you have.** Type it in, and the CRM shows two nameservers. Enter them where you bought it, in place of the ones that are there. Your DNS records are copied first, so your email goes on. Look through them before you change over. It can take a day. If there is a website at that domain now, yours takes its place.
+
+**Forward it.** A domain can also just lead to another address.
+
+The certificate for https comes by itself, mostly within minutes.
+
+## Forms
+
+Go to **Forms** and click **New form**: a form, a survey or a quiz, from a ready-made one or from nothing. With an AI you can describe it instead.
+
+1. Click a question to change it. Under it you choose where the answer goes in your CRM, and when the question shows.
+2. Try it out next to it, then click **Publish**. On one of your websites it goes online together with the page.
+3. **Share** has the link, a QR code, and the line of code for any other website.
+
+Whoever sends it becomes a contact when they leave an email or a phone number. Answers stand on their page and under **Answers**, and a file of all of them is one click away. An automation can start with it, also only for a certain result.
+
+A form that asks for a phone number also has two empty boxes to agree to texts, once Twilio is connected.
 
 ## Automations and cold email
 
@@ -287,6 +372,8 @@ A step in an automation. Write what to find out and what you want back, and late
 2. Pick the site or type its address.
 3. Sign in on its own page, then click **Done**.
 
+It also looks in your **Company knowledge**, so a prompt can name a file you added there. To point it at exactly one note, link, file or repository, pick it under **Company knowledge** in the { } menu of the prompt.
+
 What to know:
 - AI only opens pages there and scrolls, up to 5, 10 or 20 times by how deep. It never clicks, types, posts or sends, and the pages for messages, notifications and settings stay closed.
 - The sign-in stays in the app on that computer. What AI reads there goes to the company behind your AI.
@@ -348,6 +435,7 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Claude | One short question | Far less than a cent, or part of your plan |
 | Supabase | Writes a record and a file, reads them and deletes them | Free |
 | Google | Sends yourself an email and adds an event, then removes both | Free |
+| Other mailboxes, Resend | Signs in and sends you one email | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
 | Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |

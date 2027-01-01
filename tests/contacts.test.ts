@@ -22,7 +22,7 @@ import { ensureConversation, listConversations, listMessages, updateConversation
 import { receiveMessage, retryMessage, sendMessage } from '../server/services/messages.ts'
 import { listPipelines, createOpportunity, listOpportunities } from '../server/services/opportunities.ts'
 import { search } from '../server/services/search.ts'
-import { decodeCsv, guessTargets, importTargets, isDayFirst, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
+import { decodeCsv, guessTargets, importTargets, isDayFirst, readCsv, toCsv, toRow } from '../shared/csv.ts'
 import { addTag, listTags, mergeTag, resolveTag, tagMany, updateTag } from '../server/services/tags.ts'
 import { createNote, deleteNote } from '../server/services/tasks.ts'
 import { tick, workflowsSettled } from '../server/workflows/engine.ts'

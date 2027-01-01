@@ -32,7 +32,7 @@ const said = async () => (await log()).map(l => [l.who?.id, l.what, l.detail?.te
 describe('connecting and disconnecting an account', () => {
   const routes = RULES.filter(r => r.mark === 'prove').map(r => [r.method, r.path.replace(/\*$/, '').replace(/^(\/ai\/companies)$/, '$1/openai/connect').replace(':company', 'openai')] as const)
   it.each(routes)('%s %s asks for the password again at the door for the team', async (method, at) => {
-    const who = at.startsWith('/mailboxes') ? KIM : FIRST_ID
+    const who = at.startsWith('/mailboxes/:id') ? KIM : FIRST_ID
     provedAt(who, NOW - 60 * 60_000)
     const res = await ask(who, method === '*' ? 'POST' : method, at.replace(':id', SETS.kim.box), ['DELETE', 'GET'].includes(method) ? undefined : {})
     expect([res.status, await code(res)]).toEqual([403, 'prove'])

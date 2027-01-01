@@ -97,6 +97,13 @@ describe.skipIf(!here)('the CRM as one object at Cloudflare', () => {
     expect((await crm.sql(`select text from knowledge_chunks where source_id = '${json.id}'`))[0].text).toMatch(/pay back within 14 days/)
   }, 40_000)
 
+  it('makes a website with a form, and shows it finished', async () => {
+    const site = (await me('POST', '/sites', { name: 'Example Studio', template: 'home-services' })).json, { url } = (await me('POST', `/sites/${site.id}/preview`, {})).json, shown = await crm.call('GET', url)
+    expect([shown.status, shown.text]).toEqual([200, expect.stringMatching(/<form\b/)])
+    expect((await me('GET', '/forms')).json).toMatchObject([{ name: 'Contact', sites: [{ id: site.id }] }])
+    expect((await me('GET', `/sites/${site.id}/export`)).status).toBe(200)
+  }, 60_000)
+
   it('keeps every row and every file through an update that makes a table anew', async () => {
     const before = await count(), [{ sql }] = await crm.sql("select sql from sqlite_master where type = 'table' and name = 'contacts'")
     const broken = await go({ built: await later('0099_fails', ['ALTER TABLE contacts ADD later_one text;', "UPDATE contacts SET last_name = 'BROKEN';", 'INSERT INTO nowhere VALUES (1);'], 1_000) })
@@ -127,7 +134,9 @@ describe.skipIf(!here)('the CRM as one object at Cloudflare', () => {
   }, 180_000)
 
   it('makes backups and goes back to one, and automations wait until the owner says so', async () => {
+    await crm.sql("insert into api_tokens (id, name, user_id, token_hash, prefix, created_at) values ('leaked', 'Leaked', 'owner', 'x', 'hm_live_x', 1)")
     const { name } = (await me('POST', '/backups')).json, was = await count()
+    await crm.sql("update api_tokens set revoked_at = 2 where id = 'leaked'")
     expect((await me('GET', '/backups')).json.map((b: { name: string }) => b.name)).toContain(name)
     await crm.sql("delete from messages where id in (select id from messages limit 100)")
     await me('POST', '/contacts', { firstName: 'Later', email: 'later@client.test' })
@@ -138,6 +147,7 @@ describe.skipIf(!here)('the CRM as one object at Cloudflare', () => {
     expect(await count()).toMatchObject({ contacts: was.contacts, activities: was.activities, tasks: was.tasks })
     // Who works here is what it was a moment ago, and nothing of an old copy is handed over any more.
     expect(await crm.sql("select name, status, leaving from members where name in ('Kim', 'Sam') order by name")).toEqual([{ name: 'Kim', status: 'left', leaving: null }, { name: 'Sam', status: 'active', leaving: null }])
+    expect(await crm.sql('select id, revoked_at from api_tokens')).toEqual([{ id: 'leaked', revoked_at: 2 }])
     // Still signed in, because who gets in is not a part of it.
     expect((await me('GET', '/hold')).json.waiting).toBeTruthy()
     // The one of the day, this one, and how it was before going back.

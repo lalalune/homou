@@ -49,6 +49,14 @@ export const NEEDS = {
     without: 'The calendar in here works on its own.', adds: 'Meet links and invitations, and nobody can book over what is in your calendar.', action: 'Connect Google',
     soon: 'Google lets your CRM in already. Only the calendar of your own account is missing, and then this works.', next: { action: 'Connect your calendar', to: MY_ACCOUNT },
   },
+  resend: {
+    name: 'Resend', why: 'Your email goes out from your own domain, through your account at Resend.', takes: 'About 10 minutes, once',
+    without: 'Google or any other mailbox does the same.', ...card('resend'), action: 'Connect Resend',
+  },
+  smtp: {
+    name: 'a mailbox', why: 'Your email goes out and comes in through the mail server of your provider, with the login you have there.', takes: 'A few minutes, once',
+    without: 'Google does the same, and keeps your calendar too.', ...card('smtp'), action: 'Add a mailbox',
+  },
   cloud: {
     name: 'Cloudflare', why: 'The CRM runs on this computer, and other people cannot open anything from here. Cloudflare puts a small page of yours on the internet for them. The CRM itself and your data stay here.', takes: 'About 5 minutes, once',
     without: 'You can set everything up already. It goes online by itself once Cloudflare is connected.', ...card('cloud'), action: 'Connect Cloudflare',
@@ -120,6 +128,9 @@ export const USES = {
   booking_links: { what: 'Booking links', many: true, need: 'cloud', without: 'You can set up the page already, and book people in yourself.' },
   booking: { what: 'Booking', need: 'calendar' },
   website_chat: { what: 'Your website chat', need: 'cloud', without: 'You can choose how it looks and what it asks already.' },
+  websites: { what: 'Putting a website online', need: 'cloud', why: 'A website has to be reachable at any time, also while this computer is off. Cloudflare keeps it online in your own account, for free.', without: 'You can build all of it already, and look at it here.' },
+  form_links: { what: 'Forms that people can open', many: true, need: 'cloud', without: 'You can build them already and try them out here.' },
+  own_domain: { what: 'A domain of your own', need: 'cloud', why: 'Domains are bought and connected through your own Cloudflare account, so they belong to you.', without: 'You can build your website already.' },
   unsubscribe_links: { what: 'Unsubscribe links', many: true, need: 'cloud', without: 'Your emails ask people to reply "stop" instead, and that works.' },
   opens_clicks: { what: 'Tracking opens and clicks', need: 'cloud', why: 'Their mail app has to tell somebody that an email was opened, and it cannot reach this computer. A small page of yours at Cloudflare takes the message.', without: 'Replies and bounces are counted anyway.' },
   email: { what: 'Email', need: 'google' },

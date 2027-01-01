@@ -8,6 +8,7 @@ import { logActivity, logChanges } from './activity.ts'
 import { adder, assign, tell } from './assign.ts'
 import { team, whoseOnly } from './members.ts'
 import { arrange, fold, foundIn, inOrder } from './search.ts'
+import { inGroups } from './segments.ts'
 
 export type CompanyInput = Partial<Omit<Company, 'id' | 'createdAt' | 'updatedAt'>>
 
@@ -57,19 +58,13 @@ export const normalizeDomain = (url: string | null | undefined): string | null =
   const bare = url?.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#:]/)[0]?.replace(/\.+$/, '') ?? ''
   return bare || null
 }
+const SHARED_SITES = /(^|\.)(facebook\.com|fb\.com|fb\.me|instagram\.com|threads\.net|linkedin\.com|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|pinterest\.com|whatsapp\.com|wa\.me|t\.me|linktr\.ee|beacons\.ai|google\.com|goo\.gl|g\.page|yelp\.com|nextdoor\.com|tripadvisor\.com|etsy\.com|ebay\.com|amazon\.com|github\.com|medium\.com|calendly\.com|gmail\.com|googlemail\.com|yahoo\.com|outlook\.com|hotmail\.com|live\.com|icloud\.com|aol\.com)$/
+export const ownDomain = (url: string | null | undefined) => { const site = normalizeDomain(url); return site?.includes('.') && !SHARED_SITES.test(site) ? site : null }
+const plainName = (name: string) => fold(name.trim().replace(/\s+/g, ' '))
 export function findExistingCompanies(q: { name?: string; website?: string; domain?: string }): (CompanyView & { deleted?: true })[] {
-  const name = q.name?.trim() ? fold(q.name.trim().replace(/\s+/g, ' ')) : null, site = normalizeDomain(q.domain ?? q.website)
+  const name = q.name?.trim() && plainName(q.name), site = normalizeDomain(q.domain ?? q.website)
   if (!name && !site) return []
-  const like = () => {
-    const conds = [
-      name ? sql`fold(${companies.name}) = ${name}` : null,
-      site ? sql`(${companies.domain} = ${site} or (${companies.domain} is null and ${companies.website} is not null and lower(${companies.website}) like ${`%${site}%`}))` : null,
-    ].filter((c): c is NonNullable<typeof c> => c !== null)
-    const where = conds.length === 1 ? conds[0] : sql`(${conds[0]} or ${conds[1]})`
-    const rows = db.all<{ id: string; name: string; domain: string | null; website: string | null }>(sql`select ${companies.id} id, fold(${companies.name}) name, ${companies.domain} domain, ${companies.website} website from ${companies} where ${where} limit 25`)
-    const ids = rows.filter(c => (name && c.name === name) || (site && (c.domain === site || normalizeDomain(c.website) === site))).map(c => c.id).slice(0, 3)
-    return companiesById(ids)
-  }
+  const like = () => companiesById(db.all<{ id: string; name: string; domain: string | null; website: string | null }>(sql`select ${companies.id} id, fold(${companies.name}) name, ${companies.domain} domain, ${companies.website} website from ${companies}`).filter(c => (name && c.name === name) || (site && (c.domain === site || normalizeDomain(c.website) === site))).map(c => c.id).slice(0, 3))
   const here = like()
   return here.length ? here : withDeleted(like).map(c => ({ ...c, deleted: true as const }))
 }
@@ -79,7 +74,7 @@ function clean(input: CompanyInput) {
   const values = { ...input }
   if (input.name !== undefined && !input.name?.trim()) throw new AppError('Company needs a name')
   if (input.domain !== undefined) values.domain = normalizeDomain(input.domain)
-  else if (input.website !== undefined) values.domain = normalizeDomain(input.website)
+  else if (input.website !== undefined) values.domain = ownDomain(input.website)
   if (input.email !== undefined) {
     values.email = normalizeEmail(input.email)
     if (values.email && !/^\S+@\S+$/.test(values.email)) throw new AppError(`"${input.email}" is not a valid email address`)
@@ -87,13 +82,25 @@ function clean(input: CompanyInput) {
   if (input.phone !== undefined) values.phone = normalizePhone(input.phone) ?? (input.phone || null)
   return values
 }
-export function createCompany(input: CompanyInput) {
+export function addCompany(input: CompanyInput): Company {
   if (!input.name) throw new AppError('Company needs a name')
-  const { actor, by } = currentActor(), row = db.insert(companies).values({ assignedId: adder(), ...clean(input), name: input.name.trim() }).returning().get()
+  const { actor, by } = currentActor(), row = db.insert(companies).values({ assignedId: adder(), ...inGroups(clean(input)), name: input.name.trim() }).returning().get()
   logActivity({ type: 'company_created', title: 'Company added', companyId: row.id })
   if (row.assignedId && row.assignedId !== by && actor === 'me') tell(row.assignedId, [{ what: 'companies', id: row.id, contactId: null }])
   changed('companies', ...(row.projectId ? ['projects'] : []), ...(row.segmentId ? ['segments'] : []))
-  return getCompany(row.id)
+  return row
+}
+export const createCompany = (input: CompanyInput) => getCompany(addCompany(input).id)
+type Known = { id: string; name: string; site: string | null }
+const letters = (name: string) => plainName(name).replace(/[^\p{L}\p{N}]/gu, '')
+const sameFirm = (a: string, b: string) => { const [x, y] = [letters(a), letters(b)]; return x.includes(y) || y.includes(x) }
+export function knownCompanies() {
+  const names = new Map<string, Known[]>(), sites = new Map<string, Known[]>()
+  const put = (map: typeof names, key: string, c: Known) => map.set(key, [...(map.get(key) ?? []).filter(k => k.id !== c.id), c])
+  const learn = ({ id, name, domain, website }: Pick<Company, 'id' | 'name' | 'domain' | 'website'>) => { const c = { id, name, site: ownDomain(domain) ?? ownDomain(website) }; put(names, plainName(name), c); if (c.site) put(sites, c.site, c) }
+  for (const c of db.select({ id: companies.id, name: companies.name, domain: companies.domain, website: companies.website }).from(companies).all()) learn(c)
+  const find = (name: string, site: string | null): Known[] => { const named = names.get(plainName(name)) ?? []; return [...(site ? named.filter(c => c.site === site) : []), ...named, ...(site ? sites.get(site) ?? [] : []).filter(c => sameFirm(c.name, name))] }
+  return { learn, find }
 }
 /** What the timeline tells about, under the names contacts use for the same things. */
 const details = (c: Company) => ({ ...c.custom, name: c.name, website: c.website, phone: c.phone, email: c.email, industry: c.industry, description: c.description, address1: c.address1, city: c.city, state: c.state, postal_code: c.postalCode, country: c.country })
@@ -101,7 +108,7 @@ export function updateCompany(id: string, input: CompanyInput) { changeCompany(i
 export function changeCompany(id: string, { assignedId, ...input }: CompanyInput) {
   const before = findCompany(id)
   if (!before) throw notFound('Company')
-  const values = clean(input)
+  const values = inGroups(clean(input), before)
   if (input.custom) values.custom = Object.fromEntries(Object.entries({ ...before.custom, ...input.custom }).filter(([, v]) => v != null && v !== ''))
   if (Object.keys(values).length) db.update(companies).set(values).where(eq(companies.id, id)).run()
   if (assignedId !== undefined) assign({ what: 'companies', ids: [id], to: assignedId ? { kind: 'member', id: assignedId } : { kind: 'nobody' } })

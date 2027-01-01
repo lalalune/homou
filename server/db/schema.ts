@@ -1,13 +1,16 @@
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex, type SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { BookingSettings } from '../../shared/booking.ts'
-import type { DnsHealth, InboxCheck, Interest } from '../../shared/campaigns.ts'
+import type { DnsHealth, EmailProvider, InboxCheck, Interest, MailboxProviderConfig } from '../../shared/campaigns.ts'
 import type { Widget } from '../../shared/metrics.ts'
 import type { Duration } from '../../shared/workflows.ts'
 import type { AssignedItems, CalendarTeam, NoticeKind, Notices, Right, Ring, StillLeaving, Who } from '../../shared/team.ts'
 import type { Actor, AgentScope, AgentShare, AgentToolSetting, AgentTrigger, Availability, ConditionGroup, Dnd, WorkflowGraph, WorkflowSettings, WaitFor, AiStep, KnowledgeConfig } from '../../shared/types.ts'
 import type { ModelChoice } from '../../shared/models.ts'
 import type { DayOff } from '../../shared/slots.ts'
+import type { DomainNews, DomainOrder } from '../../shared/domains.ts'
+import type { FormAnswer, FormContent, FormSettings } from '../../shared/forms.ts'
+import type { PageSettings, SiteContent, SiteLive, SiteSettings, SiteTheme, TextingScan, VisitSource } from '../../shared/sites.ts'
 
 const id = () => text().primaryKey().$defaultFn(() => crypto.randomUUID())
 const createdAt = () => integer().notNull().$defaultFn(() => Date.now())
@@ -38,6 +41,7 @@ export const projects = sqliteTable('projects', {
   status: text({ enum: ['active', 'paused', 'archived'] }).notNull().default('active'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
+  deletedAt: integer(),
 }, t => [index('projects_status').on(t.status)])
 
 export const segments = sqliteTable('segments', {
@@ -727,10 +731,11 @@ export const dashboards = sqliteTable('dashboards', {
   updatedAt: updatedAt(),
 })
 
-/** Google accounts that can send. "main" is the one that also does the calendar and everyday email. */
 export const mailboxes = sqliteTable('mailboxes', {
   id: id(),
   email: text().notNull().unique(),
+  provider: text({ enum: ['google', 'resend', 'smtp'] }).$type<EmailProvider>().notNull().default('google'),
+  config: json<MailboxProviderConfig>(),
   /** The name people see. */
   name: text().notNull().default(''),
   signature: text(),
@@ -934,6 +939,32 @@ export const assignLog = sqliteTable('assign_log', {
   undoneAt: integer(),
 }, t => [index('assign_log_at').on(t.at)])
 
+export const sites = sqliteTable('sites', {
+  id: id(), name: text().notNull(), theme: json<SiteTheme>().notNull(), header: text().notNull().default(''), footer: text().notNull().default(''), settings: json<SiteSettings>().notNull(),
+  live: json<SiteLive>(), scan: json<TextingScan>(), deletedAt: integer(), createdAt: createdAt(), updatedAt: updatedAt(),
+})
+export const sitePages = sqliteTable('site_pages', {
+  id: id(), siteId: text().notNull().references(() => sites.id, { onDelete: 'cascade' }), path: text().notNull(), name: text().notNull(), html: text().notNull().default(''), settings: json<PageSettings>().notNull(), position: integer().notNull().default(0),
+  createdAt: createdAt(), updatedAt: updatedAt(),
+}, t => [index('site_pages_site').on(t.siteId)])
+export const siteFiles = sqliteTable('site_files', {
+  id: id(), siteId: text().notNull().references(() => sites.id, { onDelete: 'cascade' }), path: text().notNull(), mime: text().notNull(), text: text(), fileId: text().references(() => files.id, { onDelete: 'cascade' }), size: integer().notNull().default(0),
+  createdAt: createdAt(), updatedAt: updatedAt(),
+}, t => [index('site_files_site').on(t.siteId), index('site_files_file').on(t.fileId)])
+export const siteVersions = sqliteTable('site_versions', {
+  id: id(), siteId: text().notNull().references(() => sites.id, { onDelete: 'cascade' }), name: text().notNull().default(''), why: text({ enum: ['published', 'ai', 'hand', 'restored'] }).notNull(), content: json<SiteContent>().notNull(), createdAt: createdAt(),
+}, t => [index('site_versions_site').on(t.siteId)])
+export const domains = sqliteTable('domains', {
+  id: id(), host: text().notNull(), siteId: text().references(() => sites.id, { onDelete: 'set null' }), forward: text(), keepPath: bool(), www: bool(), zoneId: text(), order: json<DomainOrder>(), state: json<DomainNews>(), createdAt: createdAt(), updatedAt: updatedAt(),
+}, t => [index('domains_site').on(t.siteId)])
+export const forms = sqliteTable('forms', {
+  id: id(), name: text().notNull(), kind: text({ enum: ['form', 'survey', 'quiz'] }).notNull(), content: json<FormContent>().notNull(), live: json<{ at: number; content: FormContent }>(), settings: json<FormSettings>().notNull(),
+  deletedAt: integer(), createdAt: createdAt(), updatedAt: updatedAt(),
+})
+export const formAnswers = sqliteTable('form_answers', {
+  id: id(), formId: text().notNull().references(() => forms.id, { onDelete: 'cascade' }), contactId: text().references(() => contacts.id, { onDelete: 'cascade' }), answers: json<FormAnswer[]>().notNull(), score: real(), result: text(), visit: json<VisitSource>(), createdAt: createdAt(),
+}, t => [index('form_answers_form').on(t.formId, t.createdAt), index('form_answers_contact').on(t.contactId)])
+
 // ---- Supabase ----
 
 /** Every change that still has to go to the connected Supabase project. Triggers fill it (server/sync/tables.ts), so no service has to know. */
@@ -976,7 +1007,7 @@ export const apiTokens = sqliteTable('api_tokens', {
   tokenHash: text().notNull().unique(),
   prefix: text().notNull(),
   scopes: json<string[]>().notNull().default(['*']),
-  outboundMode: text({ enum: ['always_ask', 'follow_user'] }).notNull().default('always_ask'),
+  outboundMode: text({ enum: ['always_ask', 'follow_user'] }).notNull().default('follow_user'),
   lastUsedAt: integer(),
   revokedAt: integer(),
   createdAt: createdAt(),

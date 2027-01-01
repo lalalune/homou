@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { projectInput } from '../../shared/inputs.ts'
 import type { Project } from '../../shared/types.ts'
 import { body } from '../lib/http.ts'
-import { createProject, deleteProject, getProject, listProjects, updateProject } from '../services/projects.ts'
+import { bringBackProject, createProject, deleteProject, getProject, listProjects, updateProject } from '../services/projects.ts'
 
 export const projectRoutes = new Hono()
 
@@ -14,6 +14,7 @@ projectRoutes.get('/', c => {
 projectRoutes.post('/', async c => c.json(createProject(await body(c, projectInput.required({ name: true }))), 201))
 projectRoutes.get('/:id', c => c.json(getProject(c.req.param('id'))))
 projectRoutes.patch('/:id', async c => c.json(updateProject(c.req.param('id'), await body(c, projectInput))))
+projectRoutes.post('/:id/back', c => c.json(bringBackProject(c.req.param('id'))))
 projectRoutes.delete('/:id', c => {
   deleteProject(c.req.param('id'))
   return c.json({ ok: true })

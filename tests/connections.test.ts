@@ -68,7 +68,7 @@ beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); goog
 describe('the list', () => {
   it('has all of them, in the order of the topics, and says so when nothing is connected', async () => {
     const { body } = await req('GET', '/connections/cards')
-    expect(body.map((c: ConnectionCard) => c.key)).toEqual([...COMPANIES, 'google', 'phone', 'cloud', 'vercel', 'supabase', 'github', 'search'])
+    expect(body.map((c: ConnectionCard) => c.key)).toEqual([...COMPANIES, 'google', 'resend', 'smtp', 'phone', 'cloud', 'vercel', 'supabase', 'github', 'search'])
     for (const c of body) expect(c).toMatchObject({ state: 'off', problem: null, test: null })
   })
   it('refuses to test what is not connected, or does not exist', async () => {

@@ -19,7 +19,7 @@ import { CopyLine, openGoogle, SignInStatus, WorkspaceDialog, useGoogle } from '
 
 /** What there is once for the whole business. Everybody's own account stands under My profile. `here`: in the opening there is no other page to go to, so it is connected right here. */
 export function GoogleSettings({ here }: { here?: boolean }) {
-  const { data: google, error, refetch } = useGoogle(), { data: accounts } = useQuery({ queryKey: ['mailboxes', 'list'], queryFn: () => api.get<MailboxView[]>('/mailboxes'), refetchInterval: 60_000 })
+  const { data: google, error, refetch } = useGoogle(), { data: accounts } = useQuery({ queryKey: ['mailboxes', 'list'], queryFn: () => api.get<MailboxView[]>('/mailboxes'), refetchInterval: 60_000, select: all => all.filter(m => m.provider === 'google') })
   const [replacing, setReplacing] = useState(false), ready = google?.app.ready, was = useRef(ready), next = useRef<HTMLDivElement>(null)
   // The file is here and all steps have folded up, so what comes next is brought to where the eyes are.
   useEffect(() => { if (was.current === false && ready) next.current?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); was.current = ready }, [ready])

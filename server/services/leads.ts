@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { eq, sql } from 'drizzle-orm'
 import Papa from 'papaparse'
 import { z } from 'zod'
+import { HASHED } from '../../shared/campaigns.ts'
 import type { DownloadsWatch, LeadExport, LeadSite, SiteCheck } from '../../shared/leads.ts'
 import type { FileRow } from '../../shared/types.ts'
 import { blocklist, contacts, db, workflowPeople, workflows } from '../db/index.ts'
@@ -14,7 +15,7 @@ import { ask, others } from '../lib/inside.ts'
 import { PORT } from '../lib/paths.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { markSeen, notify } from './activity.ts'
-import { namesFor } from './never-email.ts'
+import { hashOf, namesFor } from './never-email.ts'
 import { deleteFile, getFile, listFiles, MAX_FILE_BYTES, readFile, saveFile, tooLarge } from './files.ts'
 
 // ---- Platforms ----
@@ -133,7 +134,7 @@ const linkTo = (fileId: string) => `/leads?exports=${fileId}`
 export function listExports(max = 60): LeadExport[] {
   const files = exportsOf().slice(0, max)
   if (!files.length) return []
-  const notes = notesOf(), names = new Map(listSites().map(s => [s.id, s.name])), blocks = new Set(db.select({ value: blocklist.value }).from(blocklist).all().map(b => b.value))
+  const notes = notesOf(), names = new Map(listSites().map(s => [s.id, s.name])), blocks = new Set(db.select({ value: blocklist.value }).from(blocklist).all().map(b => b.value)), hashed = [...blocks].some(b => b.startsWith(HASHED))
   const known = new Map<string, { id: string; at: number; no: boolean }>()
   for (const c of db.select({ id: contacts.id, email: contacts.email, more: contacts.additionalEmails, at: contacts.createdAt, dnd: contacts.dnd }).from(contacts).all()) for (const e of [c.email, ...c.more]) if (e && !known.has(e)) known.set(e, { id: c.id, at: c.at, no: !!(c.dnd.all || c.dnd.email) })
   const joined = Map.groupBy(db.select({ contactId: workflowPeople.contactId, at: workflowPeople.createdAt, id: workflows.id, name: workflows.name }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).orderBy(sql`${workflows.createdAt} desc`).all(), l => l.contactId)
@@ -142,7 +143,7 @@ export function listExports(max = 60): LeadExport[] {
     let here = 0, added = 0, blocked = 0
     for (const emails of people) {
       const c = emails.map(e => known.get(e)).find(x => x)
-      if (c?.no || emails.some(e => namesFor(e).some(n => blocks.has(n)))) blocked++
+      if (c?.no || emails.some(e => namesFor(e).some(n => blocks.has(n) || (hashed && blocks.has(hashOf(n)))))) blocked++
       if (!c) continue
       here++
       if (counted.has(c.id)) continue

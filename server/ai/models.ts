@@ -5,10 +5,11 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import type { AiStatus } from '../../shared/ai.ts'
-import type { ClaudeSignIn, ModelTier } from '../../shared/models.ts'
+import type { ClaudeSignIn, Effort, ModelTier } from '../../shared/models.ts'
 import { AppError } from '../lib/errors.ts'
 import { DATA_DIR } from '../lib/paths.ts'
 import { claudeCode, findClaudeCode } from './claude-code.ts'
+import { roomFor } from './providers/talk.ts'
 import { leanSchema } from './toolbox.ts'
 
 /** The two ways to reach Claude, behind one shape: the Claude Code sign-in on this computer, or an API key. Every other company is behind the same shape in providers/. */
@@ -23,7 +24,8 @@ export type ModelRequest = {
   prompt: string
   files?: ModelFile[]
   model: ModelTier
-  effort: 'low' | 'medium'
+  effort: Effort
+  rush?: boolean
   schema?: z.ZodType
   tools?: ModelTool[]
   /** How many times it may go back and forth with tools. */
@@ -152,7 +154,7 @@ export const viaKey = (apiKey: string): Driver => async req => {
     for (let turn = 0; turn < req.maxTurns; turn++) {
       if (turn) req.goOn?.()
       const stream = client.messages.stream({
-        model: MODELS[req.model], max_tokens: 16_000, messages, cache_control: { type: 'ephemeral' },
+        model: MODELS[req.model], max_tokens: roomFor(req.effort, 16_000), messages, cache_control: { type: 'ephemeral' },
         system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }],
         output_config: { effort: req.effort, ...(req.schema ? { format: zodOutputFormat(req.schema) } : {}) },
         ...(req.tools?.length ? { tools: req.tools.map(t => ({ name: t.name, description: t.description, input_schema: leanSchema(t.input) as Anthropic.Tool.InputSchema })) } : {}),

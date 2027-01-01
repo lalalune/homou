@@ -1,10 +1,12 @@
 import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { clientIp, isSecure } from '../lib/address.ts'
 import { doorOf } from '../lib/door.ts'
-import { notFound } from '../lib/errors.ts'
+import { AppError, notFound } from '../lib/errors.ts'
 import { body } from '../lib/http.ts'
+import { takeWebhook, webhookOf } from '../providers/resend.ts'
 import { acceptLink, deviceOf, enter, enterCode, joinSignedIn, leaveHere, lookAtLink, writeWayBack, type Entry, type From } from '../services/logins.ts'
 import { cookie } from '../services/sign-in.ts'
 
@@ -50,3 +52,6 @@ inRoutes.post('/out', async c => {
   c.header('Clear-Site-Data', '"cache", "storage"')
   return c.json({ ok: true })
 })
+const MOST_EMAIL = (process.env.CRM_HOST === 'cloudflare' ? 12 : 35) * 1024 * 1024
+const tooBig = () => { throw new AppError('This email is too big', { status: 413, code: 'too_big' }) }
+inRoutes.post('/email/:mailboxId', async (c, next) => { webhookOf(c.req.param('mailboxId')); await next() }, bodyLimit({ maxSize: MOST_EMAIL, onError: tooBig }), async c => c.json(await takeWebhook(c.req.param('mailboxId'), Buffer.from(await c.req.arrayBuffer()), c.req.header('content-type') ?? '', c.req.raw.headers)))

@@ -173,9 +173,9 @@ export const disconnectAccount = (id: string, deleteMail: boolean) => inAccount(
   if (deleteMail) deleteMailOf()
 })
 /** Takes out the emails that came from the current account, also those of people who were deleted. They stay in Gmail. */
-const deleteMailOf = () => withDeleted(() => {
-  const mail = db.select({ id: messages.id, conversationId: messages.conversationId }).from(messages).where(fromGmail()).all()
-  for (const f of db.select({ id: files.id }).from(files).innerJoin(messages, eq(messages.id, files.messageId)).where(fromGmail()).all()) deleteFile(f.id)
+export const deleteMailOf = (from = fromGmail()) => withDeleted(() => {
+  const mail = db.select({ id: messages.id, conversationId: messages.conversationId }).from(messages).where(from).all()
+  for (const f of db.select({ id: files.id }).from(files).innerJoin(messages, eq(messages.id, files.messageId)).where(from).all()) deleteFile(f.id)
   db.transaction(() => {
     for (const { id } of mail) {
       db.delete(messages).where(eq(messages.id, id)).run()

@@ -2,6 +2,7 @@ import { MCP_RESOURCES, MCP_TOOLS, type ApiCaller } from './tools.ts'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = { name: 'homou', version: '1.0.1' }
+export const NO_TOKEN = 'Homou needs an API token here. Make one under Settings, API & MCP.'
 
 export type JsonRpcRequest = {
   jsonrpc: '2.0'
@@ -105,29 +106,4 @@ export async function handleMcpPayload(payload: unknown, runtime: McpRuntime): P
     return out.length ? out : null
   }
   return handleMcpRequest(payload, runtime)
-}
-
-export function buildConnectConfig(client: string, opts: { url?: string; token?: string } = {}) {
-  const url = (opts.url || `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`).replace(/\/+$/, '')
-  const token = opts.token || '<your-hm_live-token>'
-  const stdio = {
-    command: 'homou',
-    args: ['mcp', '--url', url],
-    env: { CRM_URL: url, CRM_TOKEN: token },
-  }
-  const http = {
-    url: `${url}/api/mcp`,
-    headers: { Authorization: `Bearer ${token}` },
-  }
-  const all = {
-    claude: { mcpServers: { homou: stdio } },
-    codex: { mcp_servers: { homou: stdio } },
-    cursor: { mcpServers: { homou: stdio } },
-    antigravity: { mcpServers: { homou: stdio } },
-    chatgpt: { type: 'streamable-http', ...http },
-  }
-  const key = client.toLowerCase()
-  if (key === 'all') return all
-  if (key in all) return { [key]: all[key as keyof typeof all] }
-  throw new Error(`Unknown client "${client}". Pick one of: claude, codex, cursor, antigravity, chatgpt, all`)
 }

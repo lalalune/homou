@@ -5,10 +5,11 @@ import { aiRuns, approvals, db, messages, withDeleted, workflowPeople, workflowR
 import { changed, currentActor, eventsSettled, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
-import { mailReadSince } from '../providers/google-sync.ts'
+import { mailReadSince } from '../providers/email-adapter.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
 import { findContact } from '../services/contacts.ts'
+import { getActiveLock } from '../services/locks.ts'
 import { alone, nameOf } from '../services/members.ts'
 import { findOpportunity, moveCanBeUndone } from '../services/opportunities.ts'
 import { after, enter, isAhead, locate } from './graph.ts'
@@ -105,16 +106,17 @@ export const atWork = () => [...busy.keys()]
 /** Puts a run on another version, now or when its step is done. Never under a step that is running, because the next one it knows may be gone. */
 export const moveRun = (run: WorkflowRun, versionId: string, finished: boolean) => { if (busy.has(run.id)) moving.set(run.id, { versionId, finished }); else place(run, versionId, finished) }
 /** The mailbox whose turn it is, for a run that was just called up. `done` tells the sender what came of it. */
-export type Turn = { box: { id: string; email: string }; done: (result: TurnResult) => void }
+export type Turn = { box: { id: string; email: string }; at: number; done: (result: TurnResult) => void }
 /** `sent`: an email went out. `next`: not to this person, so look at the next one. `enough`: nothing more from this mailbox for now. */
 export type TurnResult = 'sent' | 'next' | 'enough'
 const turns = new Map<string, Turn>()
 /** Calls up someone who stands in line. Taking the place in line is one step in the database, so whoever answered or was stopped meanwhile is not there any more. */
 export async function giveTurn(runId: string, box: Turn['box']): Promise<TurnResult> {
-  if (busy.has(runId)) return 'next'
+  const at = busy.has(runId) ? null : getRun(runId)?.turnAt
+  if (!at) return 'next'
   if (!db.update(workflowRuns).set({ status: 'active', turnAt: null }).where(and(eq(workflowRuns.id, runId), eq(workflowRuns.status, 'waiting'), lte(workflowRuns.turnAt, Date.now()))).run().changes) return 'next'
   return new Promise(resolve => {
-    turns.set(runId, { box, done: resolve })
+    turns.set(runId, { box, at, done: resolve })
     // Whatever happens, the sender gets an answer. Usually long before this, because what comes after the email is none of its business.
     void advance(runId).finally(() => { turns.delete(runId); resolve('next') })
   })
@@ -306,6 +308,7 @@ export function isReady(run: WorkflowRun): boolean {
   if (run.waitFor?.type === 'conditions') { const ctx = contextOf(run); return !moveCanBeUndone(ctx.opportunity.id) && holds(getWorkflow(run.workflowId), ctx, run.waitFor.filters) }
   if (state.approvalId) return db.select({ status: approvals.status }).from(approvals).where(eq(approvals.id, state.approvalId)).get()?.status !== 'pending'
   if (state.aiRunId) return !['running', 'needs_approval'].includes(db.select({ status: aiRuns.status }).from(aiRuns).where(eq(aiRuns.id, state.aiRunId)).get()?.status ?? '')
+  if (state.locked) return !getActiveLock(run.contactId!)
   if (state.waits) return isSetUp(state.waits)
   if (state.computer) return canGo(state.computer)
   if (state.search) return searchBack(run)
@@ -350,7 +353,7 @@ export function tick(now = Date.now()) {
   if (now - lastLook < 60_000) return
   lastLook = now
   // Events cover nearly all of these. This is for conditions about time, and for anything decided while the CRM was closed. Whoever stands in line or waits for a time cannot be ready before.
-  const waiting = goingRuns(and(eq(workflowRuns.status, 'waiting'), sql`${workflowRuns.turnAt} is null and (${workflowRuns.resumeAt} is null or json_extract(${workflowRuns.waitFor}, '$.type') = 'conditions' or json_extract(${workflowRuns.vars}, '$.state.aiOff') or json_extract(${workflowRuns.vars}, '$.state.waits') is not null or (${workflowRuns.resumeAt} > ${now} and json_extract(${workflowRuns.vars}, '$.state.begins') is not null))`))
+  const waiting = goingRuns(and(eq(workflowRuns.status, 'waiting'), sql`${workflowRuns.turnAt} is null and (${workflowRuns.resumeAt} is null or json_extract(${workflowRuns.waitFor}, '$.type') = 'conditions' or json_extract(${workflowRuns.vars}, '$.state.aiOff') or json_extract(${workflowRuns.vars}, '$.state.locked') or json_extract(${workflowRuns.vars}, '$.state.waits') is not null or (${workflowRuns.resumeAt} > ${now} and json_extract(${workflowRuns.vars}, '$.state.begins') is not null))`))
   void track((async () => {
     // With room for clicks and pages in between, because there can be thousands.
     for (let i = 0; i < waiting.length; i += 50) { if (i) await new Promise(resolve => setImmediate(resolve)); for (const run of waiting.slice(i, i + 50)) if (isReady(run)) void wake(run.id) }

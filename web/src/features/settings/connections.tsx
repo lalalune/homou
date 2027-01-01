@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from
 import { useLocation } from 'react-router'
 import { cardOf, CARDS, type ConnectionKey } from '@shared/connections'
 import { Button } from '@/components/ui/button'
+import { MailSettings } from '@/features/mailboxes/mail-settings'
 import { at, here } from '@/lib/place'
 import { useConnectionCards } from '@/lib/queries'
 import { cn } from '@/lib/utils'
@@ -19,7 +20,7 @@ import { PerplexitySettings } from './perplexity'
 import { VercelSettings } from './vercel'
 
 /** What is inside each card. The opening shows the same. */
-export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, phone: PhoneSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings, perplexity: PerplexitySettings, search: PerplexitySettings }
+export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, resend: () => <MailSettings provider="resend" />, smtp: () => <MailSettings provider="smtp" />, phone: PhoneSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings, perplexity: PerplexitySettings, search: PerplexitySettings }
 const SPLIT = '@2xl:grid-cols-[11rem_minmax(0,1fr)] @2xl:gap-x-6 @4xl:grid-cols-[14rem_minmax(0,1fr)] @4xl:gap-x-8'
 const keyIn = (hash: string) => CARDS.find(c => c.key === hash.slice(1).replace(/^search$/, 'perplexity'))?.key
 

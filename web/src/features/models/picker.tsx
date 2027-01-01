@@ -24,7 +24,7 @@ const FOLLOWS: Record<ModelTier, { label: string; hint: string }> = {
 /** With this many there is a box to search in. */
 const MANY = 8, AT_ONCE = 60
 
-type Look = { id?: string; 'aria-label'?: string; /** quiet: a word in a row of buttons. field: like any other setting. */ look?: 'field' | 'quiet'; disabled?: boolean; className?: string }
+type Look = { id?: string; 'aria-label'?: string; tag?: ReactNode; more?: ReactNode; /** quiet: a word in a row of buttons. field: like any other setting. */ look?: 'field' | 'quiet'; disabled?: boolean; className?: string }
 type Props = Look & { value: ModelChoice; onChange: (choice: ModelChoice) => void; /** What it has to be able to do here. */ use?: ModelUse; /** The ones that go along with the settings. */ follows?: ModelTier[] }
 /** Which model to use, the same everywhere: every connected company with its models, what they are good for, cost and cannot do. */
 export function ModelPicker({ value, onChange, use = 'tools', follows = ['smart'], ...look }: Props) {
@@ -38,7 +38,7 @@ export function DefaultPicker({ tier, onPick, ...look }: Look & { tier: 'smart' 
 }
 
 type Row = { value: ModelChoice | null; label: string; hint: string }
-function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, look = 'field', id, disabled, className, 'aria-label': label = 'Model' }: Look & { view: ModelsView | undefined; value: ModelChoice | null; /** What the button says when nothing is chosen. */ shown?: ModelChoice; first: Row[]; use: ModelUse; onPick: (v: ModelChoice | null) => void }) {
+function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, look = 'field', id, disabled, className, tag, more, 'aria-label': label = 'Model' }: Look & { view: ModelsView | undefined; value: ModelChoice | null; /** What the button says when nothing is chosen. */ shown?: ModelChoice; first: Row[]; use: ModelUse; onPick: (v: ModelChoice | null) => void }) {
   const [open, setOpen] = useState(false), [search, setSearch] = useState(''), [all, setAll] = useState<string[]>([])
   const now = resolve(view, shown), on = connected(view), follows = first.find(f => f.value === value), box = useRef<HTMLDivElement>(null), go = useGo(), mine = useOwnsAi(), why = useWhyOff()
   // Whatever is open here waits, and you come back to it.
@@ -54,6 +54,7 @@ function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, loo
         {now.company && <BrandLogo brand={now.company} className="size-4" />}
         <span className={cn('truncate', now.gone && 'text-warning')}>{now.short || <span className="invisible">Sonnet 5.6</span>}</span>
         {says && <CircleAlert className="size-3.5 text-warning" />}
+        {tag}
         {look === 'field' && follows && <span className="shrink-0 text-muted-foreground">{follows.label}</span>}
       </span>
       {look === 'quiet' ? <ChevronDown className="opacity-60" /> : <ChevronsUpDown className="opacity-50" />}
@@ -88,6 +89,7 @@ function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, loo
             ))}
           </CommandList>
         </Command>
+        {more}
         {mine && <div className="flex shrink-0 items-center gap-1 border-t p-1">
           {on.length < COMPANIES.length && <Button asChild variant="ghost" size="sm" className="font-normal text-muted-foreground"><Link to={CONNECT_AI} onClick={() => setOpen(false)}><Plus />Connect another AI</Link></Button>}
           {first.some(f => f.value) && <Button asChild variant="ghost" size="sm" className="ml-auto font-normal text-muted-foreground"><Link to="/settings/ai" onClick={() => setOpen(false)}>Change the default</Link></Button>}

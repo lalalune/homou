@@ -174,7 +174,7 @@ export function listDeleted({ search, limit = 50, offset = 0 }: { search?: strin
   return { total: ids.length, ids: offset ? undefined : ids, rows: rows.map(({ email, phone, website, person: whose, ...r }) => ({ ...r, detail: [email ?? (formatPhone(phone) || null), website, whose].find(d => d && d !== r.name) ?? null })) }
 }
 /** The lines in the bell that lead to them. Without this they would be seen again, because nothing says any more that they are about somebody deleted. */
-const forgetNews = (ids: string[]) => { if (ids.length) db.delete(notifications).where(sql`${sql.raw(LEADS_TO)} in ${oneOf(ids)}`).run() }
+export const forgetNews = (ids: string[]) => { if (ids.length) db.delete(notifications).where(sql`${sql.raw(LEADS_TO)} in ${oneOf(ids)}`).run() }
 /** For good. Only what is in the list, so nothing goes this way that could still be seen a moment ago. With thousands it takes a while, and whoever writes meanwhile is back and stays. */
 export async function eraseDeleted(ids: string[]) {
   const listed = db.select().from(trash).where(sql`${trash.id} in ${oneOf(ids)}`).all(), still = (some: (string | null)[]) => some.filter(id => id != null).filter(isDeleted)

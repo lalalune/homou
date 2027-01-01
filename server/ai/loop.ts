@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, gte, inArray, notInArray, sql, type SQL } from 'drizzle-orm'
-import type { ModelChoice } from '../../shared/models.ts'
+import type { Effort, ModelChoice } from '../../shared/models.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { AgentToolSetting, AiRun, AiStep } from '../../shared/types.ts'
 import { sells } from '../../shared/widget.ts'
@@ -13,9 +13,9 @@ import { getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { getAppointment } from '../services/calendars.ts'
 import { heldBack } from '../services/consent.ts'
 import { findContact } from '../services/contacts.ts'
-import { getActiveLock } from '../services/locks.ts'
 import { listMessages } from '../services/conversations.ts'
 import { namesCode } from '../services/knowledge.ts'
+import { getActiveLock, sayLocked } from '../services/locks.ts'
 import { alone, can, memberOf, noRight } from '../services/members.ts'
 import { missingForAi } from '../services/needs.ts'
 import { neverEmail } from '../services/never-email.ts'
@@ -64,6 +64,8 @@ export type Session = {
   fileIds?: string[]
   /** Which one it started with, so it carries on with the same after a yes. */
   model: ModelChoice
+  effort?: Effort
+  rush?: boolean
   maxSteps: number
   /** Ask AI only: what the chat is about. It starts with the tools for that, and can ask for the rest. */
   topics?: string[]
@@ -120,12 +122,13 @@ export function decide(s: Session, t: Tool, args: Record<string, any>): 'auto' |
   if (s.outside && s.contactId && args.companyId && args.companyId !== findContact(s.contactId)?.companyId) return { no: 'This run is about one contact. It cannot change a company that is not theirs' }
   if (s.outside && t.risk === 'outbound' && args.contactId !== s.contactId) return { no: 'This run may only message the contact it is about' }
   if (s.agentId && args.fileIds?.some((f: string) => !shareableFiles(s.agentId!).includes(f))) return { no: 'You may only attach what is on your list of things to share. Get it with the share tool' }
+  const lock = SENDS.includes(t.name) ? getActiveLock(args.contactId) : null
+  if (lock) return { no: `This contact is ${sayLocked(lock)}, so no AI writes to them before that` }
   if (t.risk === 'destructive' || t.careful?.(args)) return 'ask'
   if (!s.tools) return t.risk === 'write' && (s.ownerAsked || t.light) ? 'auto' : 'ask'
   // Another agent may welcome whoever is new, so an outsider could have it write to a stranger.
   if (s.outside && (t.name === 'create_contact' || (t.name === 'update_contact' && opensDoor(s, args)))) return 'ask'
   // Two bots answering each other would never stop by themselves.
-  if (t.risk === 'outbound' && args.contactId && getActiveLock(args.contactId)) return { no: 'This contact is locked right now' }
   if (t.risk === 'outbound' && (findContact(args.contactId)?.aiMode === 'off' || sentToday(args.contactId) >= SENDS_PER_DAY)) return 'ask'
   // Something else, such as a workflow that started on the same event, got there first. Whether they need both is for the owner to say.
   if (s.outside && SENDS.includes(t.name) && sentSince(args.contactId, runRow(s.runId).createdAt, s.runId)) return 'ask'
@@ -138,7 +141,7 @@ export function decide(s: Session, t: Tool, args: Record<string, any>): 'auto' |
 }
 
 /** Whether the owner's own words ask for something to be done, and not only for an answer. Anything it misses is just asked about first. */
-const ASKS = /\b(add|assign|block|book|build|cancel|change|clear|close|complete|create|do it|enroll|fill|finish|fix|go ahead|log|make|mark|merge|move|note|notify|ok|okay|pause|put|remind|remove|rename|reopen|repeat|reschedule|save|schedule|set|snooze|star|start|stop|sure|switch|tag|take|turn|unstar|untag|update|write|yes|yep)\b/i
+const ASKS = /\b(add|assign|block|book|build|cancel|change|clear|close|complete|create|design (?:a|an|the|my|our|me|us|this|it)|do it|enroll|fill|finish|fix|go ahead|improve|log|make|mark|merge|move|note|notify|ok|okay|pause|put|redesign|remind|remove|rename|reopen|repeat|reschedule|rewrite|save|schedule|set|shorten|snooze|star|start|stop|sure|switch|tag|take|translate|turn|unstar|untag|update|write|yes|yep)\b/i
 /** With a team, things can also be given to somebody. */
 const GIVES = /\b(give|hand|share|split|distribute)\b/i
 const POLITE = String.raw`^\W*((and|also|so|ok|okay|hey|hi|please|now|then)\W+)*`
@@ -260,7 +263,7 @@ async function work(s: Session, on: Live, more: string): Promise<AiRun> {
   }
   try {
     const reply = await callModel({
-      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}\n${alone() ? MINE : WHOSE}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: !s.agentId && isBest(s.model) ? 'medium' : 'low', model: s.model, who: payer(s), maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
+      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}\n${alone() ? MINE : WHOSE}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: s.effort ?? (!s.agentId && isBest(s.model) ? 'medium' : 'low'), rush: s.rush, model: s.model, who: payer(s), maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
       check: () => { assertStill(s); assertReady({ background: !!s.agentId && !s.byHand, model: s.model, who: payer(s) }); const agent = agentOf(s); if (agent) assertWithinCap(agent) },
       onText: delta => { streamed += delta; on.onText?.(delta) },
       tools: [

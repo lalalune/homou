@@ -1,6 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format, isBefore, set, startOfDay, startOfToday, startOfTomorrow } from 'date-fns'
-import { ArrowUpRight, Building2, CalendarClock, Check, CheckCheck, ChevronRight, Circle, CircleCheck, FlaskConical, Globe, Mail, MessageSquare, MoreHorizontal, Phone, Sparkles, Users, Video, X, type LucideIcon } from 'lucide-react'
+import { ArrowUpRight, Building2, CalendarClock, Check, CheckCheck, ChevronRight, Circle, CircleCheck, FlaskConical, Globe, Mail, MessageSquare, MoreHorizontal, PanelsTopLeft, Phone, Sparkles, Users, Video, X, type LucideIcon } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -31,6 +31,7 @@ import { NeedsLine, WaitingNotes } from '@/features/needs/line'
 import { useGo, useNeed, useWaiting } from '@/features/needs/use-need'
 import { usePhone } from '@/features/phone/phone-provider'
 import { HoldNotice } from '@/features/settings/hold'
+import { SampleNotice } from '@/features/settings/sample'
 import { hasTime } from '@/features/tasks/parse'
 import { TaskCheck } from '@/features/tasks/task-check'
 import { TaskMenu } from '@/features/tasks/task-menu'
@@ -62,6 +63,7 @@ export default function HomePage() {
           <p className="text-muted-foreground">{format(now, 'EEEE, MMMM d')}</p>
           <h2 data-film="hello" className="text-2xl font-semibold tracking-tight">{greeting(new Date(now).getHours())}{first ? `, ${first}` : ''}</h2>
           {data && <><Brief today={data} whose={whose.value} />{data.practiced && me?.role === 'owner' && <PracticeNotice />}</>}
+          <SampleNotice />
           <HoldNotice />
         </header>
         {data ? <div className={cn('space-y-6 transition-opacity', isPlaceholderData && 'opacity-60')} aria-busy={isPlaceholderData}><Today data={data} whose={whose.value} onEverybody={() => whose.setValue('all')} /></div> : isPending ? <HomeSkeleton /> : <div className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3"><p className="min-w-0 flex-1">Your day could not be loaded. {error?.message}</p><Button variant="outline" size="sm" onClick={() => refetch()}>Try again</Button></div>}
@@ -149,9 +151,9 @@ function PracticeNotice() {
 
 // ---- First run ----
 
-const TODO: Record<string, string> = { about: 'Write it', contacts: 'Add contacts', online: 'Set up' }
+const TODO: Record<string, string> = { about: 'Write it', contacts: 'Add contacts', site: 'Make it', online: 'Set up' }
 /** For the steps that are not about one connection, which has a logo. */
-const STEP_ICONS: Record<string, LucideIcon> = { about: Building2, contacts: Users, ai: Sparkles, online: Globe }
+const STEP_ICONS: Record<string, LucideIcon> = { about: Building2, contacts: Users, site: PanelsTopLeft, ai: Sparkles, online: Globe }
 const toolsFor = (step: string) => TOPICS.find(t => t.key === step)?.cards.filter(c => !c.more && c.key !== 'vercel') ?? []
 const logosFor = (step: string) => toolsFor(step).map(c => <BrandLogo key={c.key} brand={CONNECTION_BRAND[c.key]} name={c.name} className="size-4" />)
 function StepIcon({ step }: { step: string }) {

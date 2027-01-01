@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { CompanyPicker } from '@/features/opportunities/inputs'
-import { SegmentRow } from '@/features/projects/segment-row'
+import { GroupRows } from '@/features/projects/groups'
 import { ContactLockRow } from './contact-lock'
 import { AssignedRow, useFollowersRow, useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
@@ -127,7 +127,7 @@ export function ContactDetails({ contact: c, draft }: Props) {
         {!draft && <TextConsent contactId={c.id} known={c.custom.text_consent} name={c.firstName || c.name} phone={c.sample ? null : c.phone} />}
         <Addresses contact={c} kind="email" save={save} draft={!!draft} />
         <DetailRow label="Company" action={c.companyId && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => open('company', c.companyId!)}>Open</Button>}><CompanyPicker value={c.companyId} name={c.companyName} onChange={(companyId, companyName) => save({ companyId, companyName })} later={!!draft} /></DetailRow>
-        <SegmentRow value={c.segmentId} projectId={c.projectId} onChange={segmentId => save({ segmentId })} />
+        <GroupRows id="detail" projectId={c.projectId} segmentId={c.segmentId} onChange={patch => save(patch)} />
         <Pick label="Type" value={c.type} choices={TYPES} onChange={type => save({ type })} />
         {/* Remounts when the custom fields arrive, so the filled ones show. */}
         <DetailList key={custom.length} open={!!draft} rows={[

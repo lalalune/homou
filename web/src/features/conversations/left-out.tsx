@@ -49,16 +49,17 @@ export function LeftOutDialog({ open, onOpenChange, onOpen }: { open: boolean; o
     onSettled: () => void qc.invalidateQueries({ queryKey: ['left-out'] }),
   })
   const ofTools = data?.list.filter(e => e.why === 'warmup') ?? [], rest = data?.list.filter(e => e.why !== 'warmup') ?? []
-  const connected = mailboxes.filter(m => m.connected && m.syncMail), known = connected.filter(m => !m.newContactsFromMail)
+  const connected = mailboxes.filter(m => m.connected && m.syncMail && m.readsMail), known = connected.filter(m => !m.newContactsFromMail), unlisted = connected.filter(m => m.provider !== 'google' && m.newContactsFromMail)
+  const elsewhere = unlisted.length > 0 && (unlisted.length === 1 ? `What ${unlisted[0].email} leaves out is not listed here. Look for it in your mail app.` : `What ${unlisted.length} mailboxes outside Google leave out is not listed here. Look for it in your mail app.`)
   const rows = { picking: pick.isPending, onPick: (e: LeftOut) => pick.mutate(e), to: (e: LeftOut) => (connected.length > 1 ? mailboxes.find(m => m.id === e.mailbox)?.email : undefined) }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85svh] flex-col gap-0 p-0 sm:max-w-lg">
-        <DialogHeader className="border-b px-5 py-4"><DialogTitle>Left out this week</DialogTitle><DialogDescription>Emails no person seems to have written, such as newsletters, receipts and warm-up mail. All of them are still in Gmail.</DialogDescription></DialogHeader>
+        <DialogHeader className="border-b px-5 py-4"><DialogTitle>Left out this week</DialogTitle><DialogDescription>Emails no person seems to have written, such as newsletters, receipts and warm-up mail. All of them are still in {connected.every(m => m.provider === 'google') ? 'Gmail' : 'your mailbox'}.</DialogDescription></DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
           {error && !data ? <EmptyState icon={MailCheck} title="The list did not load" description={error.message} />
             : !data ? <div className="space-y-4 py-1">{[0, 1, 2, 3].map(i => <div key={i} className="space-y-2"><Skeleton className="h-3.5 w-2/5" /><Skeleton className="h-3 w-4/5" /></div>)}</div>
-              : !data.list.length ? <EmptyState icon={MailCheck} title="Nothing was left out" description={connected.length > known.length ? 'Every email of the last week is in your conversations.' : 'Only mailboxes that bring in everyone leave something out.'} />
+              : !data.list.length ? <EmptyState icon={MailCheck} title={elsewhere ? 'Nothing to show here' : 'Nothing was left out'} description={elsewhere || (connected.length > known.length ? 'Every email of the last week is in your conversations.' : 'Only mailboxes that bring in everyone leave something out.')} />
                 : <>
                   <Days list={rest} {...rows} />
                   {ofTools.length > 0 && (
@@ -70,6 +71,7 @@ export function LeftOutDialog({ open, onOpenChange, onOpen }: { open: boolean; o
                 </>}
         </div>
         {known.length > 0 && !!data && <p className="border-t px-5 py-3 text-xs text-pretty text-muted-foreground">{known.length === 1 ? `${known[0].email} only brings in people who are in your CRM, so its other email is not listed here.` : `${plural(known.length, 'mailbox', 'mailboxes')} only bring in people who are in your CRM, so their other email is not listed here.`}</p>}
+        {elsewhere && !!data?.list.length && <p className="border-t px-5 py-3 text-xs text-pretty text-muted-foreground">{elsewhere}</p>}
       </DialogContent>
     </Dialog>
   )

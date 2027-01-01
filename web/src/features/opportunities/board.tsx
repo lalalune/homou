@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { QuickAddDeal } from './add-deal'
 import { DealCard, type CardContext } from './deal-card'
 import { PersonAvatar } from '@/components/app/person'
+import type { Groups } from '@/features/projects/groups'
 import { openAssign, useGive } from '@/features/records/assign'
 import { moveDeal, pickStatus, statusOf, useMoney, type StageView, type Status } from './deals'
 
@@ -34,12 +35,13 @@ type Props = {
   /** A new card may not fit the search and filters that are on. */
   onAdded: (deal: OpportunityView) => void
   addFor?: string
+  group?: Groups
   onOpen: (id: string) => void
   /** The one that is open in the sheet. */
   openId: string | null
 }
 
-export function Board({ place: list, stages, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, addFor, onOpen, openId }: Props) {
+export function Board({ place: list, stages, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, addFor, group, onOpen, openId }: Props) {
   const [drag, setDrag] = useState<Drag | null>(null)
   const [spot, setSpot] = useState<Spot | null>(null)
   const give = useGive(), columnOf = (o: OpportunityView) => (people ? o.assignedId ?? NOBODY : o.stageId)
@@ -153,7 +155,7 @@ export function Board({ place: list, stages, people, deals, tasks, ctx, manual, 
       <div className="relative h-full">
         <div ref={across} onScroll={e => places.set(pipelineId, { at: e.currentTarget.scrollLeft })} className="flex h-full snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto overflow-y-hidden px-4 pt-3 md:snap-none">
           {stages.map(stage => (
-            <Column key={stage.id} place={`${list} ${stage.id}`} stage={stage} people={people} deals={columns.get(stage.id)!} tasks={tasks} ctx={ctx} manual={manual} adding={adding === stage.id} setAdding={setAdding} onAdded={tellAdded} addFor={addFor} onOpen={onOpen} openId={openId && columns.get(stage.id)!.some(o => o.id === openId) ? openId : null} setList={setList} dragging={!!drag}
+            <Column key={stage.id} place={`${list} ${stage.id}`} stage={stage} people={people} deals={columns.get(stage.id)!} tasks={tasks} ctx={ctx} manual={manual} adding={adding === stage.id} setAdding={setAdding} onAdded={tellAdded} addFor={addFor} group={group} onOpen={onOpen} openId={openId && columns.get(stage.id)!.some(o => o.id === openId) ? openId : null} setList={setList} dragging={!!drag}
               from={drag && columnOf(drag.deal) === stage.id ? drag.from : -1} height={drag && (columnOf(drag.deal) === stage.id || spot?.stageId === stage.id) ? drag.height : 0}
               drop={spot?.stageId === stage.id ? spot.index : -1} dropTop={spot?.stageId === stage.id ? spot.top : 0} />
           ))}
@@ -182,8 +184,8 @@ const detect: CollisionDetection = ({ droppableContainers, droppableRects, point
   return best ? [{ id: best.id }] : []
 }
 
-type ColumnProps = { place: string; stage: StageView; people?: Map<string, StageView>; deals: OpportunityView[]; tasks: Map<string, TaskView>; ctx: Omit<CardContext, 'stage'>; manual: boolean; adding: boolean; setAdding: Props['setAdding']; onAdded: Props['onAdded']; addFor?: string; onOpen: Props['onOpen']; openId: string | null; setList: (stageId: string, el: HTMLElement | null) => void; dragging: boolean; from: number; height: number; drop: number; dropTop: number }
-const Column = memo(function Column({ place, stage, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, addFor, onOpen, openId, setList, dragging, from, height, drop, dropTop }: ColumnProps) {
+type ColumnProps = { place: string; stage: StageView; people?: Map<string, StageView>; deals: OpportunityView[]; tasks: Map<string, TaskView>; ctx: Omit<CardContext, 'stage'>; manual: boolean; adding: boolean; setAdding: Props['setAdding']; onAdded: Props['onAdded']; addFor?: string; group?: Groups; onOpen: Props['onOpen']; openId: string | null; setList: (stageId: string, el: HTMLElement | null) => void; dragging: boolean; from: number; height: number; drop: number; dropTop: number }
+const Column = memo(function Column({ place, stage, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, addFor, group, onOpen, openId, setList, dragging, from, height, drop, dropTop }: ColumnProps) {
   const { setNodeRef } = useDroppable({ id: `stage:${stage.id}`, data: useMemo(() => ({ stageId: stage.id }), [stage.id]) })
   const money = useMoney()
   const cardCtx = useMemo(() => ({ ...ctx, stage, stageOf: people }), [ctx, stage, people])
@@ -217,7 +219,7 @@ const Column = memo(function Column({ place, stage, people, deals, tasks, ctx, m
         <Button variant="ghost" size="icon-xs" aria-label={`Add to ${stage.name}`} className="text-muted-foreground" onClick={() => setAdding(adding ? null : stage.id)}><Plus className="size-4" /></Button>
       </header>
       <div ref={scroller} onScroll={e => places.set(place, { at: e.currentTarget.scrollTop, drawn })} className={cn('min-h-0 flex-1 overflow-y-auto overscroll-y-contain rounded-t-lg bg-muted/50 p-2 transition-colors dark:bg-muted/30', dragging && 'pb-24', drop >= 0 && !manual && 'bg-brand-soft dark:bg-brand-soft')}>
-        {adding && <QuickAddDeal {...(people ? { stageId: [...people.keys()][0], assignedId: stage.id === NOBODY ? null : stage.id } : { stageId: stage.id, assignedId: addFor })} onAdded={onAdded} onClose={() => setAdding(null)} />}
+        {adding && <QuickAddDeal {...(people ? { stageId: [...people.keys()][0], assignedId: stage.id === NOBODY ? null : stage.id } : { stageId: stage.id, assignedId: addFor })} group={group} onAdded={onAdded} onClose={() => setAdding(null)} />}
         <div ref={listRef} className="relative space-y-2" style={{ paddingBottom: drop >= 0 && from < 0 && manual ? lifted : undefined }}>
           {manual && drop >= 0 && <div className="pointer-events-none absolute inset-x-0 top-0 rounded-lg border border-dashed border-brand/50 bg-brand-soft transition-transform duration-150" style={{ height, transform: `translateY(${dropTop}px)` }} />}
           {deals.slice(0, drawn).map((deal, i) => {

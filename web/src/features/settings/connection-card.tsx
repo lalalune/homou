@@ -7,6 +7,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { UpdateLogin } from '@/features/mailboxes/mail-login'
 import { useWanted } from '@/features/needs/ask'
 import { useOnline } from '@/features/needs/sleep'
 import { useNow } from '@/hooks/use-now'
@@ -19,7 +20,7 @@ import { ConnectionFace, WHOLE } from './connection-topics'
 import { openGoogle } from './google-sign-in'
 
 const IN_OTHERS: Partial<Record<ConnectionKey, { verb?: string; gives: string }>> = BASE ? {
-  cloud: { verb: 'Add booking links', gives: 'Booking links and website chat, for this workspace.' },
+  cloud: { verb: 'Set up', gives: 'Websites, forms, booking links and chat, for this workspace.' },
   vercel: { gives: 'All workspaces are hosted together.' }, supabase: { gives: 'All workspaces share one Supabase.' },
 } : {}
 
@@ -55,6 +56,7 @@ export function ConnectionCard({ connection, card, open, linked, onToggle, child
 /** What solves it: a page elsewhere, a new sign-in, or something inside the card. */
 export function Solve({ fix, onOpen }: { fix: Fix; onOpen?: () => void }) {
   if (fix.account) { const { id, email } = fix.account; return <Button size="sm" variant="outline" onClick={() => { onOpen?.(); openGoogle({ account: id, email }) }}>{fix.label}</Button> }
+  if (fix.mailbox) return <UpdateLogin id={fix.mailbox} label={fix.label} />
   if (!fix.url) return onOpen ? <Button size="sm" variant="outline" onClick={onOpen}>{fix.label}</Button> : null
   return <Button asChild size="sm" variant="outline">{fix.url.startsWith('/') ? <Link to={fix.url}>{fix.label}</Link> : <a href={fix.url} target="_blank" rel="noreferrer">{fix.label}<ExternalLink /></a>}</Button>
 }
@@ -109,7 +111,7 @@ function Steps({ test }: { test: ConnectionTest }) {
               <span className="mt-0.5 shrink-0" title={SAYS[s.state]}>{LOOK[s.state]}<span className="sr-only">{SAYS[s.state]}: </span></span>
               <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3 gap-y-2">
                 <div className="min-w-48 flex-1"><p className={cn(quiet && 'text-muted-foreground')}>{s.title}</p>{s.text && <p className={cn('text-[13px] text-pretty wrap-anywhere', s.state === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>{s.text}</p>}</div>
-                {s.fix && (s.fix.url || s.fix.account) && <Solve fix={s.fix} />}
+                {s.fix && (s.fix.url || s.fix.account || s.fix.mailbox) && <Solve fix={s.fix} />}
               </div>
             </li>
           )

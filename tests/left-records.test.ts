@@ -32,7 +32,7 @@ import { startWorkflows } from '../server/workflows/index.ts'
 import { addPeople } from '../server/workflows/people.ts'
 import { nudge, startSender } from '../server/workflows/sender.ts'
 import { createWorkflow, publish } from '../server/workflows/store.ts'
-import { contactTargets, guessTargets, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
+import { contactTargets, guessTargets, readCsv, toCsv, toRow } from '../shared/csv.ts'
 import { phoneText } from '../web/src/lib/format.ts'
 import { enroll } from './enroll.ts'
 

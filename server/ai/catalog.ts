@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { plainName, type CompanyKey, type ModelTier } from '../../shared/models.ts'
+import { EFFORTS, plainName, type CompanyKey, type ModelTier } from '../../shared/models.ts'
 import { DATA_DIR } from '../lib/paths.ts'
 import type { Access } from './providers/drive.ts'
 import type { Price, Spec } from './providers/talk.ts'
@@ -14,14 +14,16 @@ export const PRICES_FROM = '2026-12-24'
 
 type Known = Omit<Spec, 'company' | 'can' | 'context'> & { tier: ModelTier | null; context: number; can?: Partial<Spec['can']>; /** Only here for its price. It is found by searching. */ quiet?: true }
 const M = 1_048_576
-const gpt = (id: string, name: string, tier: ModelTier | null, input: number, read: number, output: number): Known => ({ id, name, tier, context: 1_050_000, can: { pictures: true, pdf: true }, efforts: ['low', 'medium', 'high'], price: { input, output, read, write: input * 1.25, over: { tokens: 272_000, input: 2, output: 1.5 } } })
+const GPT_EFFORTS = [...EFFORTS]
+const gpt = (id: string, name: string, tier: ModelTier | null, input: number, read: number, output: number): Known => ({ id, name, tier, context: 1_050_000, can: { pictures: true, pdf: true }, efforts: GPT_EFFORTS, price: { input, output, read, write: input * 1.25, over: { tokens: 272_000, input: 2, output: 1.5 }, rush: 2 } })
 const gemini = (id: string, name: string, tier: ModelTier | null, input: number, read: number, output: number): Known => ({ id, name, tier, context: M, can: { pictures: true, pdf: true }, efforts: ['low', 'medium', 'high'], price: { input, output, read } })
 const grok = (id: string, name: string, tier: ModelTier, input: number, read: number, output: number, context: number): Known => ({ id, name, tier, context, can: { pictures: true }, efforts: ['low', 'medium', 'high'], price: { input, output, read, over: { tokens: 200_000, input: 2, output: 2 } } })
 const quiet = (...list: Known[]): Known[] => list.map(m => ({ ...m, quiet: true }))
 /** The first of each kind is what the words fast, smart and best stand for. */
 export const KNOWN: Record<Exclude<CompanyKey, 'claude' | 'ollama'>, Known[]> = {
   openai: [gpt('gpt-6.2-sol', 'GPT-6.2 Sol', 'smart', 2, 0.1, 10), gpt('gpt-6-luna', 'GPT-6 Luna', 'fast', 0.1, 0.01, 0.5), gpt('gpt-6.3-astra', 'GPT-6.3 Astra', 'best', 8, 0.4, 40), gpt('gpt-6.1-terra', 'GPT-6.1 Terra', 'smart', 1, 0.05, 5),
-    ...quiet(gpt('gpt-6.2-astra', 'GPT-6.2 Astra', null, 8, 0.4, 40), gpt('gpt-6-astra', 'GPT-6 Astra', null, 10, 1, 50), gpt('gpt-6.1-sol', 'GPT-6.1 Sol', null, 2, 0.1, 10), gpt('gpt-6-sol', 'GPT-6 Sol', null, 2, 0.2, 10), gpt('gpt-5.6-sol', 'GPT-5.6 Sol', null, 5, 0.5, 30), gpt('gpt-5.6-terra', 'GPT-5.6 Terra', null, 2, 0.2, 12), gpt('gpt-5.6-luna', 'GPT-5.6 Luna', null, 0.2, 0.02, 1.2))],
+    ...quiet(gpt('gpt-6.2-astra', 'GPT-6.2 Astra', null, 8, 0.4, 40), gpt('gpt-6-astra', 'GPT-6 Astra', null, 10, 1, 50), gpt('gpt-6.1-sol', 'GPT-6.1 Sol', null, 2, 0.1, 10), gpt('gpt-6-sol', 'GPT-6 Sol', null, 2, 0.2, 10), gpt('gpt-5.6-sol', 'GPT-5.6 Sol', null, 5, 0.5, 30), gpt('gpt-5.6-terra', 'GPT-5.6 Terra', null, 2, 0.2, 12), gpt('gpt-5.6-luna', 'GPT-5.6 Luna', null, 0.2, 0.02, 1.2),
+      { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', tier: null, context: 400_000, can: { pictures: true }, efforts: GPT_EFFORTS, price: { input: 1.75, output: 14, read: 0.175, rush: 2 } })],
   gemini: [gemini('gemini-helium', 'Gemini Helium', 'smart', 1.5, 0.075, 7.5), gemini('gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite', 'fast', 0.3, 0.03, 2.5), gemini('gemini-4-carbon', 'Gemini 4 Carbon', 'best', 4, 0.2, 20), gemini('gemini-4-neon', 'Gemini 4 Neon', 'best', 3, 0.15, 15),
     // The two Flash models cost half of this until the end of 2026.
     ...quiet(gemini('gemini-4-hydrogen', 'Gemini 4 Hydrogen', null, 1.5, 0.075, 7.5), gemini('gemini-3.8-flash', 'Gemini 3.8 Flash', null, 1.5, 0.15, 7.5), gemini('gemini-3.6-flash', 'Gemini 3.6 Flash', null, 1.5, 0.15, 7.5), gemini('gemini-3.1-flash-lite', 'Gemini 3.1 Flash-Lite', null, 0.25, 0.025, 1.5))],
@@ -60,7 +62,8 @@ type Listed = Pick<Spec, 'id'> & Partial<Omit<Spec, 'id' | 'company' | 'can'>> &
 const has = (list: unknown, what: string) => Array.isArray(list) && list.includes(what)
 /** "gpt-6.1-terra-2026-10-01" is the same as "gpt-6.1-terra" on one day. */
 const DATED = /-(\d{4}-\d{2}-\d{2}|\d{8}|preview-\d{2}-\d{2})$/
-const OTHER_JOBS = /image|realtime|live|audio|transcribe|tts|speech|whisper|embed|moderation|search|cyber|rosalind|chat-latest|codex|instruct|-pro\b|robotics|omni|decision|computer-use|nano-banana|guard|orpheus|ocr|voxtral|classifier/
+const OTHER_JOBS = /image|realtime|live|audio|transcribe|tts|speech|whisper|embed|moderation|search|cyber|rosalind|chat-latest|instruct|-pro\b|robotics|omni|decision|computer-use|nano-banana|guard|orpheus|ocr|voxtral|classifier/
+const CODEX = /codex/
 /** The ones Google answers with another model than the one that was asked for. */
 const STAND_INS = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-4-argon']
 /** USD cents for 100 million tokens. Not a number where there is none, so that it does not look like a model that costs nothing. */
@@ -72,8 +75,8 @@ const LISTS: Record<Exclude<CompanyKey, 'claude'>, (get: Get) => Promise<Listed[
   openai: async get => {
     const { data, models } = await get('/models')
     // A ChatGPT plan has a list of its own, already without what is not for us.
-    if (models) return (models as Json[]).filter(m => m.visibility === 'list' && !OTHER_JOBS.test(m.slug)).map(m => ({ id: m.slug, name: m.display_name, can: { pictures: true, pdf: true }, efforts: ['low', 'medium', 'high'] }))
-    return (data as Json[]).filter(m => /^gpt-\d/.test(m.id) && !/^gpt-[1-4]/.test(m.id) && !OTHER_JOBS.test(m.id) && !DATED.test(m.id) && !m.shutdown_date).sort((a, b) => b.created - a.created).map(m => ({ id: m.id, can: { pictures: true, pdf: true }, efforts: ['low', 'medium', 'high'] }))
+    if (models) return (models as Json[]).filter(m => m.visibility === 'list' && !OTHER_JOBS.test(m.slug)).map(m => ({ id: m.slug, name: m.display_name, can: { pictures: true, pdf: !CODEX.test(m.slug) }, efforts: (m.supported_reasoning_levels as Json[] | undefined)?.map(l => l.effort) ?? GPT_EFFORTS }))
+    return (data as Json[]).filter(m => /^gpt-\d/.test(m.id) && !/^gpt-[1-4]/.test(m.id) && !OTHER_JOBS.test(m.id) && !DATED.test(m.id) && (!m.shutdown_date || CODEX.test(m.id))).sort((a, b) => b.created - a.created).map(m => ({ id: m.id, can: { pictures: true, pdf: !CODEX.test(m.id) }, efforts: GPT_EFFORTS, endsOn: m.shutdown_date ?? null }))
   },
   gemini: async get => ((await get('/models?pageSize=1000')).models as Json[]).map(m => ({ ...m, id: String(m.name).replace('models/', '') } as Json)).filter(m => m.id.startsWith('gemini-') && has(m.supportedGenerationMethods, 'generateContent') && !OTHER_JOBS.test(m.id.replace('-pro', '')) && !DATED.test(m.id) && !/-latest$|-customtools$/.test(m.id) && !STAND_INS.includes(m.id))
     .map(m => ({ id: m.id, name: m.displayName, context: m.inputTokenLimit, can: { pictures: true, pdf: true }, ...(m.thinking !== false && { efforts: ['low', 'medium', 'high'] }) })),

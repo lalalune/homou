@@ -3,13 +3,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import Database from 'better-sqlite3'
+import { eq } from 'drizzle-orm'
 import type { PageNews } from '../../shared/accounts.ts'
 import { SIZES, whenFree, type HomePhase, type HostKey, type HostNote, type HostView, type OnlineState } from '../../shared/host.ts'
 import { COMPANIES, COMPANY } from '../../shared/models.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import { baseOf } from '../../shared/workspaces.ts'
 import { onlyAtHome } from '../ai/companies.ts'
-import { sqlite } from '../db/index.ts'
+import { db, mailboxes, sqlite } from '../db/index.ts'
 import { bringUpToDate, DATA, noRoom, versionOf } from '../db/update.ts'
 import { teamAddress } from '../lib/address.ts'
 import { backupNow, startAnew } from '../lib/backup.ts'
@@ -453,7 +454,7 @@ const must = (...phases: ReturnType<typeof home>['phase'][]) => { busyNow(); if 
 
 /** Everything to know and to do before the move. */
 export function notes(key: HostKey | null): HostNote[] {
-  const out: HostNote[] = [], l = link(), stays = COMPANIES.filter(onlyAtHome), local = stays.filter(c => c !== 'claude').map(c => COMPANY[c].name)
+  const out: HostNote[] = [], l = link(), stays = COMPANIES.filter(onlyAtHome), local = stays.filter(c => c !== 'claude').map(c => COMPANY[c].name), atMailServer = db.select({ email: mailboxes.email, config: mailboxes.config }).from(mailboxes).where(eq(mailboxes.provider, 'smtp')).all(), named = (boxes: { email: string }[]) => new Intl.ListFormat('en').format(boxes.map(m => m.email))
   // Nobody does the work until that is decided, here or there.
   if (l?.apart) out.push({ key: 'apart', stop: true, text: 'This computer and your Supabase went apart, such as after going back to a backup. Choose there which data is right, then host your CRM.', link: '/settings/connections#supabase' })
   else if (l && workState() !== 'here') out.push({ key: 'elsewhere', stop: true, text: `${theHolder()?.name ?? 'Another computer'} does the work of this CRM right now. Choose "Run it on this computer" under Supabase first.`, link: '/settings/connections#supabase' })
@@ -461,6 +462,9 @@ export function notes(key: HostKey | null): HostNote[] {
   if (stays.includes('claude')) out.push({ key: 'ai', text: 'Online, AI needs an API key. Signing in with Claude only works on this computer, so agents and automations that use it wait there until you add a key, which is paid by use.', link: '/settings/connections#claude' })
   if (local.length) out.push({ key: 'local_ai', text: `${new Intl.ListFormat('en').format(local)} only runs on this computer. Agents and automations that use it wait online until you choose another model for them.`, link: '/settings/connections#ai' })
   if (googleApp()?.secret) out.push({ key: 'google', text: 'Accounts at Google go on. Before you connect another one there, Google has to know the new address. Your CRM shows you how, right after the move.' })
+  if (key === 'cloudflare' && atMailServer.length) out.push({ key: 'mail', text: `Cloudflare opens no connection to a mail server, so nothing goes out from ${named(atMailServer)} there and nothing comes in. Connect Google or Resend for that.`, link: '/settings/connections#email' })
+  const onlyHere = atMailServer.filter(m => [m.config?.smtp, m.config?.imap].some(s => /^(localhost$|127\.|::1$)/i.test(s?.host ?? '')))
+  if (key === 'vercel' && onlyHere.length) out.push({ key: 'mail', text: `Online, nothing goes out from ${named(onlyHere)} and nothing comes in. That email goes through a program on this computer, such as Proton Mail Bridge. Connect Google or Resend for that.`, link: '/settings/connections#email' })
   const lacks = key && hostOf(key).lacks?.()
   if (lacks) out.push({ key: 'lacks', stop: true, text: lacks })
   if (key) for (const t of tooLarge(key)) out.push({ key: 'large', stop: true, text: t })
@@ -486,7 +490,7 @@ export async function allNotes(key: HostKey | null): Promise<HostNote[]> {
   if (key === 'cloudflare') out.push({ key: 'several', text: `Your ${ids.length + 1} workspaces go together. That takes the plan "Workers Paid" at Cloudflare, for $5 a month. The free plan has room for one. This is checked before anything moves.` })
   const shut: Told = { name: '', notes: [{ key: 'shut', stop: true, text: 'One of your workspaces does not open, so nothing can move. Open it to see what is wrong with it.' }] }
   for (const { id, name, notes } of await Promise.all(ids.map(async id => ({ id, ...await askInside<Told>(id, 'notes', { host: key }).catch(() => shut) })))) for (const n of notes) {
-    if (n.stop || !out.some(o => o.key === n.key)) out.push({ ...n, key: `${n.key}-${id}`, text: name ? `${name}: ${n.text}` : n.text, ...(n.link && { link: baseOf(id) + n.link }) })
+    if (n.stop || n.key === 'mail' || !out.some(o => o.key === n.key)) out.push({ ...n, key: `${n.key}-${id}`, text: name ? `${name}: ${n.text}` : n.text, ...(n.link && { link: baseOf(id) + n.link }) })
   }
   return out
 }

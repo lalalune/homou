@@ -7,6 +7,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { OpportunityView, PipelineView } from '@shared/types'
 import { useConfirm } from '@/components/app/confirm'
+import { FieldInput } from '@/components/app/field-input'
 import { PeopleSelect } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -18,7 +19,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { StageView } from '@/features/opportunities/deals'
 import { api, qs, showError, type ApiError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { queryClient, useMe, usePipelines } from '@/lib/queries'
+import { queryClient, useActiveProject, useMe, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { stillUsed, type UsedBy } from './values'
 
@@ -28,7 +29,7 @@ const STARTER = [['New', 10], ['Talking', 30], ['Proposal sent', 60], ['Agreed',
 const COLUMNS = 'grid grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_2rem] items-center gap-2 @lg:grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_6.5rem_7.5rem_2rem]'
 
 type Draft = Pick<StageView, 'name' | 'color' | 'probability' | 'staleDays'> & { id?: string }
-type Patch = { name?: string; stages?: Draft[]; moveTo?: Record<string, string>; people?: string[] | null }
+type Patch = { name?: string; stages?: Draft[]; moveTo?: Record<string, string>; people?: string[] | null; projectId?: string | null }
 
 const show = (change: (all: PipelineView[]) => PipelineView[]) => queryClient.setQueryData<PipelineView[]>(['pipelines'], all => all && change(all))
 // One save after the other, so a slow one never overwrites a newer one.
@@ -36,6 +37,7 @@ let saving: Promise<unknown> = Promise.resolve()
 function save(p: PipelineView, patch: Patch, openedAt = latest(p).editedAt ?? 1): Promise<PipelineView | null> {
   if (patch.stages?.every(s => s.id)) show(all => all.map(x => (x.id === p.id ? { ...x, stages: patch.stages!.map((s, position) => ({ ...x.stages.find(b => b.id === s.id), ...s, position, pipelineId: p.id }) as StageView) } : x)))
   if (patch.people !== undefined) show(all => all.map(x => (x.id === p.id ? { ...x, people: patch.people ?? undefined } : x)))
+  if (patch.projectId !== undefined) show(all => all.map(x => (x.id === p.id ? { ...x, projectId: patch.projectId! } : x)))
   if (patch.name) show(all => all.map(x => (x.id === p.id ? { ...x, name: patch.name! } : x)))
   const stages = patch.stages?.map(({ id, name, color, probability, staleDays }) => ({ id, name, color, probability, staleDays }))
   const run = saving.then(() => api.patch<PipelineView>(`/pipelines/${p.id}`, { ...patch, stages, openedAt })).catch((e: ApiError) => {
@@ -120,7 +122,7 @@ function NumberInput({ value, label, prefix, unit, placeholder, max, min = 0, on
 }
 
 function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: PipelineView; fresh: boolean; movable: boolean; onDelete: (d: Deleting) => void }) {
-  const { ref, style, isDragging, handle } = useRow(p.id), me = useMe(), admin = !!me && !me.alone && me.role !== 'member'
+  const { ref, style, isDragging, handle } = useRow(p.id), me = useMe(), admin = !!me && !me.alone && me.role !== 'member', projects = useActiveProject().projects.filter(x => !x.archived || x.id === p.projectId)
   const [adding, setAdding] = useState('')
   const change = (id: string, patch: Partial<Draft>) => void save(p, { stages: latest(p).stages.map(s => (s.id === id ? { ...s, ...patch } : s)) })
   const add = async () => {
@@ -159,6 +161,12 @@ function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: P
           {adding.trim() && <Button type="submit" size="sm" variant="secondary">Add</Button>}
         </form>
       </div>
+      {projects.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[13px] text-muted-foreground">
+          <label htmlFor={`project-${p.id}`}>Project</label><FieldInput id={`project-${p.id}`} kind="select" options={projects.map(x => ({ value: x.id, label: x.name }))} value={projects.find(x => x.id === p.projectId)?.id} onChange={(projectId: string | null) => void save(p, { projectId })} className="h-8 w-60" />
+          <span>{projects.some(x => x.id === p.projectId) ? 'Shown when you look at this project or at all of them.' : 'Shown whichever project you look at.'}</span>
+        </div>
+      )}
       {admin && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[13px] text-muted-foreground">
           <span>Who sees it</span><PeopleSelect aria-label={`Who sees ${p.name}`} placeholder="Only admins" value={p.people ?? 'everyone'} onChange={people => void save(p, { people: people === 'everyone' ? null : people })} className="h-8 w-60" />

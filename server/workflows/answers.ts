@@ -11,7 +11,9 @@ import { fence, inline } from '../ai/voice.ts'
 import { activities, contacts, db, emailSends, messages, withDeleted, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
 import { changed, currentActor, emit, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
+import { asksInASentence, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
 import { getSetting } from '../lib/settings.ts'
+import { withoutQuote } from '../providers/mail-kind.ts'
 import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
@@ -21,8 +23,8 @@ import { block, domainOf } from '../services/never-email.ts'
 import { createOpportunity, listOpportunities } from '../services/opportunities.ts'
 import { tooManyBack } from '../services/protection.ts'
 import { isDeleted } from '../services/trash.ts'
-import { endRun } from './engine.ts'
-import { addNote, endPerson, resumeHoles, sameCompany } from './people.ts'
+import { endRun, goingRuns } from './engine.ts'
+import { addNote, endPerson, resumeHoles, sameCompany, stillIn } from './people.ts'
 import { DAY, PRACTICE_DAY } from './plan.ts'
 import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
 import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
@@ -30,20 +32,25 @@ import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
 // ---- What an answer says, by simple rules ----
 
 /** The first things they wrote, without the greeting, the signature and anything below it. */
-function opener(text: string) {
-  const lines = text.replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
+function ownLines(text: string) {
+  const lines = withoutQuote(text).replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
   const end = lines.findIndex((l, i) => i > 0 && /^(--|—|_{3,}|\*{3,}|sent from|get outlook|best|regards|kind regards|warm regards|thanks|thank you|cheers|sincerely|>)/i.test(l))
-  return (end < 0 ? lines : lines.slice(0, end)).slice(0, 4)
+  return end < 0 ? lines : lines.slice(0, end)
 }
+const opener = (text: string) => ownLines(text).slice(0, 4)
 const STOP_ALONE = /^\W*(?:please |pls )?(?:stop|unsubscribe|remove|opt[ -]?out|take me off)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
 const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info))|take (?:me|us|my (?:e-?mail|name)) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|no more e-?mails|leave (?:me|us) alone)\b/i
-/** Whether a short answer asks to be left alone. A long one is for a person to read. */
 export function asksToStop(text: string) {
-  const lines = opener(text), head = lines.join(' ')
+  const all = ownLines(text), lines = all.slice(0, 4), head = lines.join(' ')
+  if ([' ', '\n'].map(by => all.join(by).slice(0, 5000)).some(own => asksInASentence(own, 'email'))) return true
   if (!head || head.split(/\s+/).length > 45) return false
-  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head)
+  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head) || onlyAsksToStop(all.join('\n'), 'email')
 }
 engine.asksToStop = asksToStop
+engine.stopFor = (contactId, reason) => {
+  for (const { p } of stillIn(contactId)) endPerson(p, 'stopped', reason)
+  for (const run of goingRuns(eq(workflowRuns.contactId, contactId))) endRun(run, 'stopped', reason)
+}
 const RULES: [Interest, RegExp, sure?: boolean][] = [
   ['wrong_person', /\b(wrong (person|contact|guy)|not the (right|best|correct) (person|contact)|no longer (with|at|works?|working)|(has|have) left the (company|firm|team|business)|doesn't work here|(you should|please|try to) (contact|reach out to|speak (to|with)|talk to|e-?mail) (?!me\b|us\b)|i('ve| have) (forwarded|passed) (this|your|it)|cc'?ing)/i],
   ['later', /\b(not (right )?now|not at (this|the) (time|moment)|maybe (later|next)|(next|early|later|end of|after the) (year|quarter|month|spring|summer|fall|autumn|winter|q[1-4]|new year|holidays)|in (a few|\d+|two|three|six|several|a couple of) (weeks|months)|(check|circle|come|touch|follow|reach) (back|base|up|out)( again)? (in|next|after|later)|too busy (right )?now|bad timing)\b/i],
@@ -63,56 +70,23 @@ export function guess(text: string): Interest | null {
 }
 const IS_AWAY = /out of (the )?office|vacation|holiday|on (annual |parental |maternity |paternity |sick |medical )?leave|\baway\b|\booo\b|\b(back|return\w*) (on|in|to)\b|limited access/i
 
-const MONTHS: Record<string, number> = {
-  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5,
-  jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9,
-  oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], MONTH = `((?:${MONTHS.join('|')})[a-z]*)\\.?`
+const A_DATE = `(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\\.?,? )?(?:the )?(?:(\\d{4})-(\\d\\d)-(\\d\\d)|${MONTH} (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?|(\\d{1,2})(?:st|nd|rd|th)? (?:of )?${MONTH}(?:,? (\\d{4}))?|(?!24/7)(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d\\d))?)(?![\\d/-])`
+const BACK_ON = new RegExp(`\\b(?:back|return|returning|resume|resumes|resuming)(?: (?:date|to|in|at|the|my|our|office|work|desk|online|from|leave|vacation|holidays?|on|by|until|till))*:? ${A_DATE}`, 'gi')
+const GONE_UNTIL = new RegExp(`\\b(?:out(?: of (?:the )?office)?|away|ooo|on (?:[a-z]+ )?(?:leave|vacation|holidays?))(?: from [^.!?,]{1,25}?)? (?:until|till) ${A_DATE}`, 'gi')
+const MOST_DAYS_AWAY = 90
+function readDate([, isoYear, isoMonth, isoDay, nameFirst, dayAfter, yearA, dayFirst, nameAfter, yearB, one, two, yearC]: RegExpMatchArray, today: string): string | null {
+  if (one && Number(one) <= 12 && Number(two) <= 12 && Number(one) !== Number(two)) return null
+  const name = nameFirst ?? nameAfter, [month, day] = isoYear ? [isoMonth, isoDay].map(Number) : name ? [MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1, Number(dayAfter ?? dayFirst)] : Number(one) > 12 ? [Number(two), Number(one)] : [Number(one), Number(two)]
+  const inYear = (year: number) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`, thisYear = Number(today.slice(0, 4)), said = isoYear ?? yearA ?? yearB ?? yearC?.padStart(4, '20')
+  const date = inYear(said ? Number(said) : inYear(thisYear) < today ? thisYear + 1 : thisYear), real = new Date(`${date}T00:00:00Z`)
+  return !Number.isNaN(real.getTime()) && real.toISOString().startsWith(date) ? date : null
 }
-const MONTH_NAME = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
-const RETURN_HINT = '(?:back(?:\\s+in(?:\\s+the)?\\s+office|\\s+at\\s+work)?|return(?:ing|s)?|resume(?:s|d)?|available(?:\\s+again)?|until|through|thru|till)'
-const WEEKDAY_OPT = '(?:(?:mon|tue(?:s)?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\\.?[,\\s]+)?'
-
-function validYmd(y: number, m: number, d: number): string | null {
-  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null
-  const check = new Date(Date.UTC(y, m - 1, d))
-  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return null
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-}
-
-function inferYear(month: number, day: number, referenceMs: number, timezone: string): number {
-  const ref = new TZDate(referenceMs, timezone)
-  const refY = ref.getFullYear(), refM = ref.getMonth() + 1, refD = ref.getDate()
-  return month < refM || (month === refM && day < refD) ? refY + 1 : refY
-}
-
-export function parseOooReturnDate(text: string, referenceMs = Date.now(), timezone = 'UTC'): string | null {
-  const body = text.slice(0, 2000).replace(/[’‘]/g, "'")
-  const iso = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?(\\d{4})-(\\d{2})-(\\d{2})\\b`, 'i').exec(body)
-  if (iso) {
-    const found = validYmd(Number(iso[1]), Number(iso[2]), Number(iso[3]))
-    if (found) return found
-  }
-  const monthFirst = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(${MONTH_NAME})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:[,\\s]+(\\d{4}))?\\b`, 'i').exec(body)
-  if (monthFirst) {
-    const m = MONTHS[monthFirst[1].toLowerCase()], d = Number(monthFirst[2])
-    const y = monthFirst[3] ? Number(monthFirst[3]) : inferYear(m, d, referenceMs, timezone)
-    const found = validYmd(y, m, d)
-    if (found) return found
-  }
-  const dayFirst = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_NAME})\\.?(?:[,\\s]+(\\d{4}))?\\b`, 'i').exec(body)
-  if (dayFirst) {
-    const d = Number(dayFirst[1]), m = MONTHS[dayFirst[2].toLowerCase()]
-    const y = dayFirst[3] ? Number(dayFirst[3]) : inferYear(m, d, referenceMs, timezone)
-    const found = validYmd(y, m, d)
-    if (found) return found
-  }
-  const slash = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?\\b`, 'i').exec(body)
-  if (slash) {
-    const m = Number(slash[1]), d = Number(slash[2])
-    const rawY = slash[3] ? Number(slash[3]) : null
-    const y = rawY === null ? inferYear(m, d, referenceMs, timezone) : rawY < 100 ? 2000 + rawY : rawY
-    const found = validYmd(y, m, d)
-    if (found) return found
+export function parseOooReturnDate(text: string, writtenAt = Date.now(), timezone = 'UTC'): string | null {
+  const said = text.slice(0, 2000).replace(/\s+/g, ' '), dayOf = (at: number) => format(new TZDate(at, timezone), 'yyyy-MM-dd'), today = dayOf(writtenAt), last = dayOf(writtenAt + MOST_DAYS_AWAY * DAY)
+  for (const pattern of [BACK_ON, GONE_UNTIL]) {
+    const dates = [...new Set([...said.matchAll(pattern)].map(m => readDate(m, today)))]
+    if (dates.length) return dates.length === 1 && dates[0] && dates[0] > today && dates[0] <= last ? dates[0] : null
   }
   return null
 }
@@ -220,6 +194,7 @@ async function replied(e: CrmEvent) {
     if (sending?.stopForCompany) stopColleagues(contact, w.practice)
   }
   if (asksToStop(reply.body)) return leave()
+  if (saysMinor(reply.body)) return
   if (contact.type === 'cold') updateContact(contact.id, { type: 'lead' })
   if (!p || !w) return
   copyLabel(p)
@@ -245,7 +220,7 @@ async function away(w: Workflow, p: WorkflowPerson, contact: ContactView, reply:
   if (!isAway || !going()) return
   const written = format(new TZDate(reply.createdAt, timezone), 'EEEE, MMMM d yyyy')
   const read = await ask(contact, reply, sendId, z.object({ back: z.string().describe('The first day they are back, as YYYY-MM-DD. Blank when it does not say') }), `This is an automatic out-of-office reply, sent on ${written}. Find the first day this person is back at work. Never guess.`)
-  const back = read?.back || parseOooReturnDate(`${reply.subject ?? ''}\n${reply.body.slice(0, 2000)}`, reply.createdAt, timezone) || ''
+  const back = (read ? read.back : parseOooReturnDate(`${reply.subject ?? ''}\n${reply.body}`, reply.createdAt, timezone)) ?? ''
   const [y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(back)?.slice(1).map(Number) ?? []
   if (!y) return
   // Not on the first day back, when everything that waited is in front of them.

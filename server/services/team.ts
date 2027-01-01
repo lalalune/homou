@@ -16,7 +16,9 @@ import { ask, others } from '../lib/inside.ts'
 import { WORKSPACE } from '../lib/paths.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
-import { accountIds, inAccount, isSomebodys, mainAccount, state } from '../providers/google-auth.ts'
+import { mainEmailAccount } from '../providers/email-adapter.ts'
+import { accountIds, inAccount, isSomebodys, state } from '../providers/google-auth.ts'
+import { mailboxState } from '../providers/mailbox-keys.ts'
 import { emailProvider, myNumbers } from '../providers/index.ts'
 import { notify } from './activity.ts'
 import { assign, undoAssign } from './assign.ts'
@@ -26,6 +28,7 @@ import { deleteFile } from './files.ts'
 import { assertEverywhere, assertNobodys, claiming, emailTaken, endLinks, hasPassword, knownBy, saveLogin, standingOf, standings, tell, tellEmail, throwOut, vouches, type Known } from './logins.ts'
 import { alone, can, firstPerson, isAdmin, isIn, lite, memberOf, newContacts, noRight, savePerson, startTeam, team, type Person } from './members.ts'
 import { cannotRing } from './phone-numbers.ts'
+import { groupsInUse } from './projects.ts'
 import { registrationView } from './registration.ts'
 import { fingerprint, linkWorks, newLink } from './sign-in.ts'
 
@@ -34,7 +37,7 @@ export const teamDoor: { problem: string | null } = { problem: null }
 
 /** What they still lack, the most pressing first. */
 function todoOf(p: Person, has: { numbers: string[]; mailboxes: string[] }): Todo[] {
-  const out = has.mailboxes.some(id => ['sign_in', 'wrong_secret'].includes(inAccount(id, state).problem ?? '')), stuck = has.numbers.length > 0 && registrationView().numbers.some(n => has.numbers.includes(n.number) && n.state !== 'ready')
+  const out = has.mailboxes.some(id => ['sign_in', 'wrong_secret'].includes(inAccount(id, state).problem ?? '') || mailboxState(id).trouble?.fix === 'credentials'), stuck = has.numbers.length > 0 && registrationView().numbers.some(n => has.numbers.includes(n.number) && n.state !== 'ready')
   return [...(out ? ['sign_in' as const] : []), ...(has.mailboxes.length ? [] : ['mailbox' as const]), ...(stuck ? ['registration' as const] : []), ...(can(p, 'calls') && !has.numbers.length ? ['calls' as const] : []), ...(p.hours ? [] : ['hours' as const]), ...(p.photoId ? [] : ['photo' as const])]
 }
 export function viewOf(p: Person): MemberView {
@@ -57,7 +60,7 @@ export function viewOf(p: Person): MemberView {
 /** Who is asking and what the screens need to know about that. `as`: whom they look at it as. */
 export function meView(who: Person, door: 'home' | 'team', as: Person | null): MeNow {
   const shown = as ?? who, nobodyElse = alone()
-  return { ...viewOf(shown), alone: nobodyElse, team: nobodyElse ? [] : team().sort((a, b) => Number(b.id === shown.id) - Number(a.id === shown.id)).map(lite), door, online: teamAddress() !== null, lookingAs: as && { id: as.id, name: as.name }, hasPassword: hasPassword(who.id) }
+  return { ...viewOf(shown), alone: nobodyElse, team: nobodyElse ? [] : team().sort((a, b) => Number(b.id === shown.id) - Number(a.id === shown.id)).map(lite), door, online: teamAddress() !== null, lookingAs: as && { id: as.id, name: as.name }, hasPassword: hasPassword(who.id), groups: groupsInUse() }
 }
 
 /** Written the way everything else is, and nobody twice. */
@@ -139,7 +142,7 @@ async function addThem({ people, role, sees, rights = {}, mainMailbox }: Adding,
       }
     }
     if (!fresh.length) return
-    if (alone()) startTeam({ mainMailbox, mainId: mainAccount(), own: accountIds().filter(isSomebodys) })
+    if (alone()) startTeam({ mainMailbox, mainId: mainEmailAccount(), own: accountIds().filter(isSomebodys) })
     for (const [i, { login, ...p }] of fresh.entries()) {
       // One after the other, so they stand in the order they were typed.
       const row = db.insert(members).values({ ...p, ...(login && { status: 'active' as const, joinedAt: Date.now() }), createdAt: Date.now() + i, role, sees, rights: role === 'member' ? differs(rights) : {}, short: newShort(), color: COLORS[team().length % COLORS.length] }).returning().get()
@@ -266,7 +269,7 @@ export async function addToWorkspace(id: string, { workspace, ...standing }: z.i
 const safe = (text: string) => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 /** From the main mailbox to somebody of the team. It belongs to no contact, so it goes the way a test email does (workflows/email.ts). */
 function mailTo(to: string, subject: string, lines: string[]) {
-  const box = mainAccount(), provider = emailProvider({ sample: false }, box), html = lines.map(l => `<p>${l.startsWith('http') ? `<a href="${safe(l)}">${safe(l)}</a>` : safe(l)}</p>`).join('')
+  const box = mainEmailAccount(), provider = emailProvider({ sample: false }, box), html = lines.map(l => `<p>${l.startsWith('http') ? `<a href="${safe(l)}">${safe(l)}</a>` : safe(l)}</p>`).join('')
   return provider.send({
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject, body: lines.join('\n\n'), html, fromAddress: null, toAddress: to, cc: null, bcc: null, provider: provider.name, providerId: null,
     threadId: '', rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: box === 'main' ? null : box, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
@@ -301,7 +304,7 @@ export async function mailLink(id: string, address: string, by: Person): Promise
   const asked = { id, address, by: by.id }, at = addressedTo(URL.parse(address)?.pathname ?? '/').id
   if (at !== WORKSPACE && !(await others()).includes(at)) throw notFound('Workspace')
   const { to, subject, lines } = at === WORKSPACE ? mailOfLink(asked) : await ask<ReturnType<typeof mailOfLink>>(at, 'people/mail-of-link', asked)
-  const sent = await mailTo(to, subject, lines).catch(err => { throw new AppError((err as Error).message, { status: 502, code: 'not_sent' }) })
+  const sent = await mailTo(to, subject, lines).catch(err => { throw new AppError((err as Error).message.replace(/ This email goes out by itself.*$/, ''), { status: 502, code: 'not_sent' }) })
   if (sent.simulated) throw new AppError('Practice mode is on, so nothing was sent. Copy the link and send it yourself.', { code: 'not_sent' })
 }
 

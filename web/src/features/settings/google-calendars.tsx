@@ -30,7 +30,7 @@ export const MyCalendars = () => <GoogleCalendars inProfile />
 /** Which of your Google calendars count, from every account of yours that shares its calendar. */
 export function GoogleCalendars({ inProfile }: { inProfile?: boolean }) {
   const qc = useQueryClient(), go = useGo(), me = useMe()
-  const { data: google } = useGoogle(), { data: boxes } = useMailboxes(), { data: every } = useGoogleCalendars(), accounts = boxes?.filter(m => (inProfile && me ? isOwn(m, me) : isYours(me, m.memberId))), list = every?.filter(g => g.mine)
+  const { data: google } = useGoogle(), { data: boxes } = useMailboxes(), { data: every } = useGoogleCalendars(), accounts = boxes?.filter(m => m.provider === 'google' && (inProfile && me ? isOwn(m, me) : isYours(me, m.memberId))), list = every?.filter(g => g.mine)
   const { data: access } = useQuery({ queryKey: ['calendars', 'google', 'access'], queryFn: () => api.get<{ connected: boolean; all: boolean; ask?: string }>('/calendars/google/access') })
   const flip = async (g: GoogleCalendarView, on: boolean) => {
     qc.setQueryData<GoogleCalendarView[]>(['calendars', 'google'], old => old?.map(x => (x.id === g.id ? { ...x, on } : x)))

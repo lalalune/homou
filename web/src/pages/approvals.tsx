@@ -151,7 +151,7 @@ function TheySaid({ contactId }: { contactId: string }) {
 function Why({ approval: a, onRun }: { approval: ApprovalView; onRun?: (id: string) => void }) {
   const { data: run } = useRun(a.runId), { me, nameOf } = usePeople(), other = a.askedId && a.askedId !== me?.id ? nameOf(a.askedId) : null
   const [all, setAll] = useState(false)
-  const from = a.agentName ?? (a.runId ? 'You, in Ask AI' : a.workflow?.name ?? 'An automation')
+  const from = a.agentName ?? (a.runId ? 'You, in Ask AI' : a.workflow?.name ?? (a.status === 'pending' ? 'An app with an API token' : 'An app or an automation'))
   const link = a.agentId ? `/agents/${a.agentId}` : a.workflow && `/workflows/${a.workflow.id}?tab=people&run=${a.workflow.runId}`
   const why = run?.kind === 'assistant' ? run.prompt : run?.status === 'running' ? null : run?.output && withoutMarks(run.output)
   return (

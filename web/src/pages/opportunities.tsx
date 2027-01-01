@@ -1,10 +1,10 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ArrowUpDown, ChevronDown, KanbanSquare, Plus, Search, Settings2, SlidersHorizontal, Table2 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { byFolder, opportunityFields } from '@shared/fields'
-import type { ConditionGroup, ListSort, OpportunityView, TaskView } from '@shared/types'
+import type { ConditionGroup, ListSort, OpportunityView, PipelineView, TaskView } from '@shared/types'
 import { hasWords } from '@shared/words'
 import { FilterMenu } from '@/components/app/filter-builder'
 import { EmptyState, Page } from '@/components/app/page'
@@ -18,14 +18,14 @@ import { Board, NOBODY } from '@/features/opportunities/board'
 import { CARD_FIELDS, DEFAULT_CARD_FIELDS } from '@/features/opportunities/deal-card'
 import { DEFAULT_TABLE_COLUMNS, DealTable, sortDeals, TABLE_COLUMNS } from '@/features/opportunities/deal-table'
 import { STATUSES, useDeals, useMoney, type StageView, type Status } from '@/features/opportunities/deals'
-import { SegmentFilter } from '@/features/projects/segment-row'
+import { GroupFilter, NothingInGroup, useGroups } from '@/features/projects/groups'
 import { NothingHere, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useActiveProject, useFields, useFieldSources, usePipelines, usePref } from '@/lib/queries'
+import { useFields, useFieldSources, usePipelines, usePref } from '@/lib/queries'
 
 const SORTS = [
   { value: 'mine', label: 'My order' }, { value: 'value', label: 'Highest value' }, { value: 'close', label: 'Closing soonest' }, { value: 'waiting', label: 'Longest in stage' }, { value: 'newest', label: 'Newest' },
@@ -40,8 +40,8 @@ const readFilters = (text: string | null): ConditionGroup | undefined => { try {
 export default function OpportunitiesPage() {
   const [params, setParams] = useSearchParams()
   const { team, nameOf } = useAssignees()
-  const { projectId } = useActiveProject()
-  const { data: pipelines, isPending: loadingPipelines, error: noPipelines, refetch: refetchPipelines } = usePipelines(projectId)
+  const here = useGroups(), { projectId, segmentId, setSegment } = here
+  const { data: everyPipeline, isPending: loadingPipelines, error: noPipelines, refetch: refetchPipelines } = usePipelines()
   const [savedPipeline, savePipeline, loadingPref] = usePref<string | null>('opportunities_pipeline', null)
   const [view, setView, loadingView] = usePref<'board' | 'table'>('opportunities_view', 'board')
   const [sort, setSort] = usePref('opportunities_sort', 'mine')
@@ -58,21 +58,25 @@ export default function OpportunitiesPage() {
   const linked = params.get('open')
   useEffect(() => { if (linked) set({ open: null, deal: linked }) }, [linked, set])
 
+  const inside = useRef(projectId)
+  useEffect(() => { if (inside.current !== projectId) set({ pipeline: null }); inside.current = projectId }, [projectId, set])
+
   const ready = !loadingPipelines && !loadingPref && !loadingView
-  const pipeline = ready ? pipelines?.find(p => p.id === params.get('pipeline')) ?? pipelines?.find(p => p.id === savedPipeline) ?? pipelines?.[0] : undefined
+  const fits = (p: PipelineView) => !projectId || !here.projects.some(x => x.id === p.projectId) || p.projectId === projectId, usual = everyPipeline?.filter(fits)
+  const pipeline = ready ? everyPipeline?.find(p => p.id === params.get('pipeline')) ?? usual?.find(p => p.id === savedPipeline) ?? usual?.find(p => projectId && p.projectId === projectId) ?? usual?.[0] : undefined
   const status = (params.get('status') ?? 'open') as Status | 'all'
-  const segmentId = params.get('segment')
   // Kept here as well as in the address, because typing has to be instant.
   const [search, setSearch] = useState(params.get('q') ?? '')
   const find = (q: string) => { setSearch(q); set({ q: q || null }) }
   const filterText = params.get('filters')
   const filters = useMemo(() => readFilters(filterText), [filterText])
   const complete = useMemo(() => filters && { ...filters, conditions: filters.conditions.filter(c => ['is_empty', 'is_not_empty', 'is_true', 'is_false'].includes(c.op) || (Array.isArray(c.value) ? c.value.length : c.value != null && c.value !== '')) }, [filters])
-  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, ...(projectId && { projectId }), ...(segmentId && { segmentId }), status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, ...(whose.who && { who: whose.who }) })
+  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, ...here.only, status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, ...(whose.who && { who: whose.who }) })
   // Home and Reports count every pipeline together, so this screen says how many more there are outside the one it shows.
   const { data: perPipeline } = useQuery({
-    queryKey: ['opportunities', 'per-pipeline', projectId, segmentId, status, complete, whose.who], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { ...(projectId && { projectId }), ...(segmentId && { segmentId }), status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, who: whose.who }), placeholderData: keepPreviousData,
+    queryKey: ['opportunities', 'per-pipeline', here.only, status, complete, whose.who], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { ...here.only, status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, who: whose.who }), placeholderData: keepPreviousData,
   })
+  const pipelines = everyPipeline?.filter(p => fits(p) || p.id === pipeline?.id || perPipeline?.[p.id])
   const elsewhere = Object.entries(perPipeline ?? {}).reduce((n, [id, count]) => (id === pipeline?.id ? n : n + count), 0)
   const deals = useMemo(() => {
     const needle = search.trim()
@@ -91,7 +95,7 @@ export default function OpportunitiesPage() {
   // The arrows in the sheet go down a column, then on to the next one.
   const inOrder = useMemo(() => { const at = new Map((people ?? pipeline?.stages)?.map((s, i) => [s.id, i])), of = (o: OpportunityView) => at.get(people ? o.assignedId ?? NOBODY : o.stageId) ?? 0; return (view === 'table' ? deals : deals?.toSorted((a, b) => of(a) - of(b)))?.map(o => o.id) ?? NONE }, [deals, view, pipeline, people])
   usePageRecords('deal', inOrder)
-  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId, ...(whose.person && { assignedId: whose.person }), ...(projectId && { projectId }), ...(segmentId && { segmentId }) })
+  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId, ...(whose.person && { assignedId: whose.person }), ...here.only })
   useNewKey(() => addDeal())
 
   const { data: customFields } = useFields()
@@ -105,20 +109,21 @@ export default function OpportunitiesPage() {
 
   const fields: { all: { key: string; label: string; folder?: string | null }[]; on: string[]; save: (keys: string[]) => void } = view === 'board' ? { all: [...CARD_FIELDS, ...dealFields.map(f => ({ key: `custom.${f.key}`, label: f.name, folder: f.folder }))], on: cardFields, save: setCardFields } : { all: TABLE_COLUMNS, on: tableColumns, save: setTableColumns }
   const total = deals?.reduce((n, o) => n + o.valueCents, 0) ?? 0
-  const narrowed = !!search || !!complete?.conditions.length || status !== 'open'
-  const clear = () => { setSearch(''); set({ q: null, filters: null, status: null }) }
+  const filtered = !!search || !!complete?.conditions.length || status !== 'open'
+  const unfilter = () => { setSearch(''); set({ q: null, filters: null, status: null }) }, clear = () => { unfilter(); setSegment(null) }
   const switchTo = (id: string) => {
-    savePipeline(id)
+    const own = !!usual?.some(p => p.id === id)
+    if (own) savePipeline(id)
     setAdding(null)
     // The stages belong to the old one. Everything else you filter on means the same here.
     const keep = filters?.conditions.filter(c => c.field !== 'opportunity.stage_id')
-    set({ pipeline: null, filters: keep?.length ? JSON.stringify({ ...filters, conditions: keep }) : null })
+    set({ pipeline: own ? null : id, filters: keep?.length ? JSON.stringify({ ...filters, conditions: keep }) : null })
   }
 
   const toolbar = (
     <>
       <SearchInput placeholder="Search opportunities" value={search} onChange={find} />
-      <SegmentFilter value={segmentId} projectId={projectId} onChange={segment => set({ segment })} />
+      <GroupFilter here={here} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="font-normal"><span className="text-muted-foreground">Status</span>{status === 'all' ? 'All' : STATUSES.find(s => s.value === status)?.label}<ChevronDown className="opacity-50" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start"><DropdownMenuRadioGroup value={status} onValueChange={s => set({ status: s === 'open' ? null : s })}>{[...STATUSES, { value: 'all', label: 'All' }].map(s => <DropdownMenuRadioItem key={s.value} value={s.value}>{s.label}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent>
@@ -149,7 +154,7 @@ export default function OpportunitiesPage() {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {narrowed && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={clear}>Clear</Button>}
+      {(filtered || segmentId) && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={clear}>Clear</Button>}
       {deals && <span className="ml-auto hidden text-[13px] text-muted-foreground tabular-nums sm:block">{plural(deals.length, 'opportunity', 'opportunities')}{total > 0 && <>, <span className="font-medium text-foreground">{money.full(total)}</span></>}{elsewhere > 0 && !search && `, ${elsewhere} more in other pipelines`}</span>}
     </>
   )
@@ -176,13 +181,14 @@ export default function OpportunitiesPage() {
         </>
       )}>
       {error || noPipelines ? <EmptyState icon={KanbanSquare} title="Opportunities did not load" description={(error ?? noPipelines)!.message}><Button variant="outline" onClick={() => void (noPipelines ? refetchPipelines() : refetch())}>Try again</Button></EmptyState>
+        : ready && !pipeline && here.project && !!everyPipeline?.length ? <EmptyState icon={KanbanSquare} title={`No pipeline for ${here.project.name} yet`} description="Every pipeline you have belongs to another project."><div className="flex flex-wrap justify-center gap-2">{may('setup') && <Button variant="outline" asChild><Link to="/settings/pipelines">Set up a pipeline</Link></Button>}<Button variant="outline" onClick={() => here.setProjectId(null)}>Show all projects</Button></div></EmptyState>
         : ready && !pipeline ? !may('setup') ? <EmptyState icon={KanbanSquare} title="No pipeline for you yet" description="An admin decides who sees which one. Ask them to add you." />
           : <EmptyState icon={KanbanSquare} title="No pipeline yet" description="A pipeline is the list of stages an opportunity moves through."><Button variant="outline" asChild><Link to="/settings/pipelines">Set up a pipeline</Link></Button></EmptyState>
         : !deals || !pipeline ? <BoardSkeleton />
-        : !deals.length && narrowed ? <EmptyState icon={Search} title="Nothing matches" description={elsewhere && !search ? `Nothing in ${pipeline.name}, but ${elsewhere} in other pipelines. Pick another one at the top left.` : 'No opportunities in this pipeline fit the search, status and filters.'}><Button variant="outline" onClick={clear}>Clear all</Button></EmptyState>
+        : !deals.length && filtered ? <EmptyState icon={Search} title="Nothing matches" description={elsewhere && !search ? `Nothing in ${pipeline.name}, but ${elsewhere} in other pipelines. Pick another one at the top left.` : 'No opportunities in this pipeline fit the search, status and filters.'}><Button variant="outline" onClick={clear}>Clear all</Button></EmptyState>
         : !deals.length && whose.who ? <NothingHere icon={KanbanSquare} what="opportunities" whose={whose} />
-        : view === 'table' ? (deals.length ? <DealTable place={`${pipeline.id} ${status} ${whose.who} ${filterText} ${search}`} deals={deals} stages={pipeline.stages} columns={tableColumns} sort={tableSort} onSort={setTableSort} onOpen={open} openId={openId} compact={mobile} /> : <EmptyState icon={KanbanSquare} title="No open opportunities" description="Add one for anyone who might buy, then move it along as you talk."><Button variant="outline" onClick={() => addDeal()}><Plus />Add opportunity</Button></EmptyState>)
-        : <Board key={`${pipeline.id} ${!!people}`} place={`${pipeline.id} ${status} ${whose.who} ${filterText} ${search}`} onAdded={o => { if (narrowed) clear(); if (whose.who === 'none' ? o.assignedId : whose.who && !['me', 'both'].includes(whose.who) && o.assignedId !== whose.who) toast('Opportunity added', { description: 'It is yours, so it is not in this list.', action: { label: "Show everyone's", onClick: () => whose.setValue('all') } }) }} addFor={whose.person} stages={people ?? pipeline.stages} people={people && stageOf} deals={deals} tasks={tasks} ctx={ctx} manual={sort === 'mine' && !people} adding={adding} setAdding={setAdding} onOpen={open} openId={openId} />}
+        : view === 'table' ? (deals.length ? <DealTable key={projectId} place={`${pipeline.id} ${status} ${whose.who} ${filterText} ${search} ${projectId} ${segmentId}`} deals={deals} stages={pipeline.stages} columns={tableColumns} sort={tableSort} onSort={setTableSort} onOpen={open} openId={openId} compact={mobile} /> : here.narrows ? <NothingInGroup icon={KanbanSquare} what="open opportunities" here={here} /> : <EmptyState icon={KanbanSquare} title="No open opportunities" description="Add one for anyone who might buy, then move it along as you talk."><Button variant="outline" onClick={() => addDeal()}><Plus />Add opportunity</Button></EmptyState>)
+        : <Board key={`${pipeline.id} ${!!people}`} place={`${pipeline.id} ${status} ${whose.who} ${filterText} ${search} ${projectId} ${segmentId}`} group={here.only} onAdded={o => { if (filtered) unfilter(); if (whose.who === 'none' ? o.assignedId : whose.who && !['me', 'both'].includes(whose.who) && o.assignedId !== whose.who) toast('Opportunity added', { description: 'It is yours, so it is not in this list.', action: { label: "Show everyone's", onClick: () => whose.setValue('all') } }) }} addFor={whose.person} stages={people ?? pipeline.stages} people={people && stageOf} deals={deals} tasks={tasks} ctx={ctx} manual={sort === 'mine' && !people} adding={adding} setAdding={setAdding} onOpen={open} openId={openId} />}
     </Page>
   )
 }

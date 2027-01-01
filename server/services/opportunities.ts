@@ -16,7 +16,9 @@ import { adder, assign, letFollowersGo, tell } from './assign.ts'
 import { createContact, findOrCreateCompany, touchContact, typedPerson } from './contacts.ts'
 import { assertFresh, edited } from './lists.ts'
 import { forMe, memberOf, whoseOnly } from './members.ts'
+import { chosenProject } from './projects.ts'
 import { hasWords } from './search.ts'
+import { inGroups } from './segments.ts'
 import { deleteOpportunities } from './trash.ts'
 
 // ---- Pipelines ----
@@ -46,7 +48,7 @@ const moveAll = (tx: Db, from: string[], stageId: string) => withDeleted(() => {
 })
 export function createPipeline(input: Pick<Pipeline, 'name'> & { projectId?: string | null; stages?: StageInput[] }) {
   if (!input.name.trim()) throw new AppError('Pipeline needs a name')
-  const row = db.insert(pipelines).values({ name: input.name.trim(), projectId: input.projectId ?? null, position: listPipelines().length }).returning().get()
+  const row = db.insert(pipelines).values({ name: input.name.trim(), projectId: input.projectId === undefined ? chosenProject() : input.projectId, position: listPipelines().length }).returning().get()
   return savePipeline(row.id, { stages: input.stages?.length ? input.stages : [{ name: 'New' }] })
 }
 /** Replaces the pipeline's name and stages. A stage that still holds opportunities needs a place in `moveTo` for them. */
@@ -192,8 +194,9 @@ export function createOpportunity({ contactName, companyName, ...input }: Opport
   const contact = input.contactId ? db.select().from(contacts).where(eq(contacts.id, input.contactId)).get()! : null
   const top = db.select({ p: sql<number | null>`min(${opportunities.position})` }).from(opportunities).where(eq(opportunities.stageId, spot.stageId)).get()?.p ?? 1
   const name = typed || `${contact!.firstName} ${contact!.lastName}`.trim() || contact!.email || 'New opportunity'
+  const near = [db.select({ id: pipelines.projectId }).from(pipelines).where(eq(pipelines.id, spot.pipelineId)).get()?.id, contact?.projectId]
   const status = input.status ?? 'open', { actor, by } = currentActor(), assignedId = input.assignedId === undefined ? adder() ?? contact?.assignedId : input.assignedId
-  const row = db.insert(opportunities).values({ ...input, assignedId, ...spot, name, status, position: input.position ?? top - 1, closedAt: status === 'open' ? null : Date.now() }).returning().get()
+  const row = db.insert(opportunities).values({ ...inGroups(input, undefined, near), assignedId, ...spot, name, status, position: input.position ?? top - 1, closedAt: status === 'open' ? null : Date.now() }).returning().get()
   const view = getOpportunity(row.id)
   logActivity({ type: 'opportunity_created', title: `Opportunity added: ${name}`, contactId: row.contactId, companyId: row.companyId, opportunityId: row.id, meta: { stage: view.stageName, pipeline: view.pipelineName } })
   if (row.contactId) { touchContact(row.contactId); letFollowersGo(row.contactId) }
@@ -254,7 +257,7 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
   const { actor, by, depth } = currentActor(), byHand = actor === 'me' && undoWindow.ms > 0
   if (!byHand) release(id)
   const before = getOpportunity(id)
-  const values: Partial<Opportunity> = { ...input }
+  const values: Partial<Opportunity> = { ...inGroups(input, before) }
   if (input.name !== undefined && !input.name.trim()) throw new AppError('Opportunity needs a name')
   if (input.custom) values.custom = { ...before.custom, ...input.custom }
   if (input.pipelineId || input.stageId) Object.assign(values, place(input.pipelineId ?? (input.stageId ? undefined : before.pipelineId), input.stageId))

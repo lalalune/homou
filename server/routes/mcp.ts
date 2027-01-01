@@ -13,11 +13,7 @@ export function createMcpRoutes(getApp: () => Hono) {
     const proto = c.req.url.startsWith('https://') ? 'https' : 'http'
     const h = new Headers(headers)
     h.set('host', host)
-    const auth = c.req.header('authorization')
-    const cookie = c.req.header('cookie')
-    if (auth) h.set('authorization', auth)
-    if (cookie) h.set('cookie', cookie)
-    if (!auth && method !== 'GET' && method !== 'HEAD') h.set('x-crm', '1')
+    h.set('authorization', c.req.header('authorization')!)
     let rawBody: string | undefined
     if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
       if (typeof body === 'string') { rawBody = body; if (!h.has('content-type')) h.set('content-type', contentType ?? 'text/plain; charset=utf-8') }
@@ -35,14 +31,14 @@ export function createMcpRoutes(getApp: () => Hono) {
     return [...new Map(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/')).map(r => [`${r.method} ${r.path}`, { method: r.method, path: r.path }])).values()]
   }
 
-  mcpRoutes.get('/', c => c.json({
+  mcpRoutes.get('/', c => (/text\/event-stream/i.test(c.req.header('accept') ?? '') ? c.body(null, 405, { Allow: 'POST' }) : c.json({
     ...MCP_SERVER_INFO,
     protocolVersion: MCP_PROTOCOL_VERSION,
     transport: 'streamable-http',
     tools: MCP_TOOLS.length,
     resources: MCP_RESOURCES.length,
     ...(c.req.query('routes') === '1' ? { routes: listRoutes() } : {}),
-  }))
+  })))
 
   mcpRoutes.post('/', async c => {
     let payload: unknown

@@ -11,7 +11,7 @@ import { valueText } from '@/features/contacts/data'
 import { RecordTable, type RecordColumn } from '@/features/contacts/record-table'
 import { SearchBox } from '@/features/contacts/search-box'
 import { useCompanyRows } from '@/features/contacts/use-contact-rows'
-import { SegmentFilter } from '@/features/projects/segment-row'
+import { GroupFilter, NothingInGroup, useGroups } from '@/features/projects/groups'
 import { AssignedCell, NothingHere, openAssign, useAssignKey, useMay, useWhoseHere } from '@/features/records/assign'
 import { EditManyButton } from '@/features/records/edit-many'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
@@ -19,7 +19,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { dayLabel, money, phoneText, plural } from '@/lib/format'
 import { at } from '@/lib/place'
-import { useAccount, useActiveProject, useFields, usePref } from '@/lib/queries'
+import { useAccount, useFields, usePref } from '@/lib/queries'
 
 const DEFAULT = ['assignedId', 'contactCount', 'openValueCents', 'industry', 'phone', 'website']
 const nameColumn = (compact: boolean): RecordColumn<CompanyView> => ({
@@ -49,18 +49,18 @@ export default function CompaniesPage() {
   const mobile = useIsMobile()
   const [params, setParams] = useSearchParams()
   const sheet = useSheet(), openSheet = sheet.open, openId = sheet.kind === 'company' ? sheet.id : null, open = useCallback((id: string) => openSheet('company', id), [openSheet])
-  const search = params.get('q') ?? '', cold = params.get('list') === 'cold', segmentId = params.get('segment')
+  const search = params.get('q') ?? '', cold = params.get('list') === 'cold', here = useGroups()
   const { data: fields = [], isPending: fieldsPending } = useFields()
   const { data: account } = useAccount()
   const may = useMay(), whose = useWhoseHere('companies', 'all')
-  const { projectId } = useActiveProject()
   const [shown, setShown, columnsPending] = usePref('company_columns', DEFAULT)
   const [sort, setSort, sortPending] = usePref<ListSort>('company_sort', { by: 'name', dir: 'asc' })
-  const { ids, total, rowAt, onRange, head } = useCompanyRows({ search, sort, cold, ...(projectId && { projectId }), ...(segmentId && { segmentId }), ...(whose.who && { who: whose.who }) })
+  const { ids, total, rowAt, onRange, head } = useCompanyRows({ search, sort, cold, ...here.only, ...(whose.who && { who: whose.who }) })
   usePageRecords('company', ids)
-  const add = () => sheet.add('company', { ...(whose.person ? { assignedId: whose.person } : {}), ...(projectId ? { projectId } : {}), ...(segmentId ? { segmentId } : {}) })
+  const add = () => sheet.add('company', { ...(whose.person ? { assignedId: whose.person } : {}), ...here.only })
   useNewKey(add)
-  const ticks = may('write'), gives = may('give'), [ticked, setTicked] = useState<Set<string>>(new Set()), selected = useMemo(() => new Set(ids.filter(id => ticked.has(id))), [ids, ticked])
+  const ticks = may('write'), gives = may('give'), [ticked, setTicked] = useState<Set<string>>(new Set()), selected = useMemo(() => new Set(ids.filter(id => ticked.has(id))), [ids, ticked]), [inside, setInside] = useState(here.projectId)
+  if (inside !== here.projectId) { setInside(here.projectId); setTicked(new Set()) }
   useAssignKey(() => (sheet.kind || !gives || !selected.size ? null : 'ticked'))
   const onAssign = useCallback((id: string) => { if (mobile || !shown.includes('assignedId')) { open(id); openAssign(`company:${id}`) } else openAssign(`row:${id}`) }, [mobile, shown, open])
   const choices = useMemo(() => columnsFor(fields, account?.currency ?? 'USD'), [fields, account?.currency])
@@ -72,16 +72,17 @@ export default function CompaniesPage() {
     <Page title="Companies" count={head.data?.total} whose={<PersonFilter value={whose.value} onChange={whose.setValue} />} flush actions={may('write') && <Button size="sm" title="Add company (N)" onClick={add}><Plus /><span className="@max-[25rem]:sr-only">Add company</span></Button>} toolbar={
       <>
         <SearchBox value={search} onChange={setSearch} placeholder="Search companies" />
-        <SegmentFilter value={segmentId} projectId={projectId} onChange={segment => change({ segment })} />
+        <GroupFilter here={here} />
         {cold ? <Button variant="secondary" size="sm" aria-pressed onClick={() => change({ list: null })}>Only from cold leads<X /></Button>
           : others > 0 && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" title="Companies you only have because of a list of cold leads" onClick={() => change({ list: 'cold' })}>{others.toLocaleString()} more from cold leads</Button>}
         {!mobile && <div className="ml-auto"><ColumnMenu all={choices} shown={shown} onChange={setShown} defaults={DEFAULT} /></div>}
       </>
     }>
       {head.isError ? <div className="grid h-full place-items-center"><EmptyState icon={Building2} title="Could not load your companies" description={head.error.message}><Button variant="outline" onClick={() => void head.refetch()}>Try again</Button></EmptyState></div> : (
-        <div className="relative h-full"><RecordTable place={`/companies?${cold}${search} ${whose.who}`} {...(ticks && { selected, onSelect: setTicked })} onAssign={gives ? onAssign : undefined} name="company" columns={columns} ids={ids} rowAt={rowAt} onRange={onRange} sort={sort} onSort={setSort} rowHeight={mobile ? 60 : 44} loading={head.isPending || columnsPending || sortPending || fieldsPending} onOpen={open} openId={openId}
+        <div className="relative h-full"><RecordTable place={`/companies?${cold}${search} ${whose.who} ${here.projectId} ${here.segmentId}`} {...(ticks && { selected, onSelect: setTicked })} onAssign={gives ? onAssign : undefined} name="company" columns={columns} ids={ids} rowAt={rowAt} onRange={onRange} sort={sort} onSort={setSort} rowHeight={mobile ? 60 : 44} loading={head.isPending || columnsPending || sortPending || fieldsPending} onOpen={open} openId={openId}
           empty={search ? <EmptyState icon={Building2} title={`No company matches "${search}"`}><Button variant="outline" onClick={() => setSearch(null)}>Clear search</Button></EmptyState>
             : cold ? <EmptyState icon={Building2} title="None are left" description="Every company you got from cold leads has someone who is more than that by now."><Button variant="outline" onClick={() => change({ list: null })}>Show all companies</Button></EmptyState>
+            : here.narrows ? <NothingInGroup icon={Building2} what="companies" here={here} />
             : whose.who ? <NothingHere icon={Building2} what="companies" whose={whose} />
             : <EmptyState icon={Building2} title="No companies yet" description="Add one here, or type a company on a contact and it appears by itself. Its people, opportunities and files then sit together."><Button variant="outline" onClick={add}><Plus />Add company</Button></EmptyState>} />
           {selected.size > 0 && <SelectionBar label="Actions for the selected companies" count={selected.size} total={total} onSelectAll={() => setTicked(new Set(ids))} onClear={() => setTicked(new Set())}><AssignButton things={{ what: 'companies', ids: [...selected] }} onDone={() => setTicked(new Set())} /><EditManyButton what="companies" ids={[...selected]} /></SelectionBar>}

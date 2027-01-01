@@ -141,6 +141,7 @@ export class FakeAccount {
   protected send(raw: string, meta: { threadId?: string }, storeOnly = false): Reply {
     const probe = parseMime(raw, new Map()), get = (n: string) => probe.headers.find(h => h.name.toLowerCase() === n)?.value ?? ''
     if (!/@/.test(get('to'))) return googleError(400, 'invalidArgument', 'Invalid To header')
+    if (/[</]/.test(meta.threadId ?? '')) return googleError(400, 'invalidArgument', 'Invalid thread_id value')
     const thread = meta.threadId ? [...this.mail.values()].filter(m => m.threadId === meta.threadId) : []
     if (meta.threadId && !thread.length) return googleError(404, 'notFound', 'Requested entity was not found.')
     const refs = `${get('references')} ${get('in-reply-to')}`

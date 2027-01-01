@@ -88,6 +88,7 @@ export async function useCopy(input: ReadableStream<Uint8Array>, by: string | nu
     const other = differs({ ...about, files, bytes }, aboutOf(db, nextFiles))
     if (other) { console.error('[copy]', other); throw damaged() }
     db.exec(`delete from settings where key = 'team_address'; delete from sessions; delete from sign_in_steps`)
+    if ((db.pragma('table_info(api_tokens)') as unknown[]).length) db.exec('delete from api_tokens')
     holdIn(db, { name: '', createdAt: (db.prepare(`select value from settings where key = '${COPIED}'`).pluck().get() as number | undefined) ?? Date.now() }, undo)
     noteReturn(db, by, { copy: true })
     db.pragma('wal_checkpoint(TRUNCATE)')

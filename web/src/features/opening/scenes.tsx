@@ -489,7 +489,7 @@ const works = (card: ConnectionCard | undefined) => card?.state === 'on' || card
 function Connect() {
   const { s, room, point, go, layer, calm } = useFilm(), at = s.at.slice('connect:'.length), need = needOf(at), choices = choicesOf(at), cards = useConnectionCards().data
   const [picked, setPicked] = useState<ConnectionKey>(), key = choices.find(c => works(cards?.find(x => x.key === c))) ?? picked ?? choices[0]
-  const { name, gives, costs } = CARDS.find(c => c.key === key)!, { why, takes, note } = about(need, s.host), many = choices.length > 1, card = many ? cards?.find(c => c.key === key) : cardOf(cards, key), on = works(card), half = key === 'phone' && card?.state === 'started'
+  const { name, gives, costs } = CARDS.find(c => c.key === key)!, called = key === 'smtp' ? 'your mailbox' : name, { why, takes, note } = about(need, s.host), many = choices.length > 1, card = many ? cards?.find(c => c.key === key) : cardOf(cards, key), on = works(card), half = key === 'phone' && card?.state === 'started'
   const [open, setOpen] = useState(false), [picking, setPicking] = useState(false), tile = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null), was = useRef<boolean | undefined>(undefined), Inside = many ? AI_INSIDE[key as CompanyKey] : INSIDE[key]
   useLayoutEffect(() => {
     // It comes up from the row at the bottom, where it waits its turn.
@@ -522,8 +522,8 @@ function Connect() {
       <Scene apart low={!open && !(room.phone && choices.length > 1)} start={380} onNext={() => { if (on) leave(1); else if (half) setPicking(true); else if (!open) show() }}>
         <div className={cn(!open && !room.phone && '-mt-24')}>
           <div className={cn('flex gap-5', !open && 'flex-col', open && 'items-center')}>
-            <div ref={tile} data-tile className={cn('grid shrink-0 place-items-center rounded-2xl border bg-card', open ? 'size-12 rounded-xl' : 'size-16')}><BrandLogo brand={CONNECTION_BRAND[key]} className="size-1/2" /></div>
-            <Title className={open ? 'text-2xl sm:text-[28px]' : ''}>{on || half ? `${name} is connected` : choices.length > 1 ? 'Connect your AI' : `Connect ${name}`}</Title>
+            <div ref={tile} data-tile className={cn('grid shrink-0 place-items-center rounded-2xl border bg-card', open ? 'size-12 rounded-xl' : 'size-16')}><BrandLogo brand={CONNECTION_BRAND[key]} name={name} className="size-1/2" /></div>
+            <Title className={open ? 'text-2xl sm:text-[28px]' : ''}>{on || half ? `${called[0].toUpperCase()}${called.slice(1)} is connected` : choices.length > 1 ? 'Connect your AI' : `Connect ${called}`}</Title>
           </div>
           {!on && choices.length > 1 && <Companies choices={choices} value={key} onChange={setPicked} />}
           {on ? <Alive connection={key} card={card!} /> : half ? <Hint>{card.detail}</Hint> : !open && (

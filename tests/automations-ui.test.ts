@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { importTargets, readCsv } from '../web/src/features/contacts/csv'
+import { importTargets, readCsv } from '../shared/csv.ts'
 import { asRecord, leadTargets, planColumns, toLeads } from '../web/src/features/workflows/lead-csv'
 import type { Sending } from '../shared/types'
 import type { WorkflowSummary } from '../shared/views'

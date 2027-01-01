@@ -1,7 +1,7 @@
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
 import { sql } from 'drizzle-orm'
-import type { MailboxView } from '../../shared/campaigns.ts'
+import { SENT_BY, type MailboxView } from '../../shared/campaigns.ts'
 import { db } from '../db/index.ts'
 import { getAccount } from '../lib/settings.ts'
 import { listSenders } from '../workflows/boxes.ts'
@@ -44,7 +44,7 @@ export function sendingToday(now = Date.now()): string {
   const { today, next, from } = ahead(all, able, now), go = (n: number) => `Up to ${n.toLocaleString('en-US')} more ${n === 1 ? 'goes' : 'go'} out`, later = next ? `${dayName(from)} from ${time(from)}` : ''
   return [
     full.length === 1 && able.length === 1 ? `${full[0].email} is full for today.` : full.length === able.length ? `All ${full.length} mailboxes are full for today.` : full.length ? `${full.length} of ${able.length} mailboxes ${full.length === 1 ? 'is' : 'are'} full for today.` : '',
-    ...rests.map(m => `${m.email} rests until ${time(m.restUntil!)}${dayName(m.restUntil!) === 'today' ? '' : ` ${dayName(m.restUntil!)}`}, because Google says it sent too much.`).slice(0, 2),
+    ...rests.map(m => `${m.email} rests until ${time(m.restUntil!)}${dayName(m.restUntil!) === 'today' ? '' : ` ${dayName(m.restUntil!)}`}, because ${SENT_BY[m.provider]} says it sent too much.`).slice(0, 2),
     !full.length ? '' : today && next ? `${go(today)} today, and up to ${next.toLocaleString('en-US')} ${later}.` : today ? `${go(today)} today.` : next ? `${go(next)} ${later}.` : '',
   ].filter(Boolean).join(' ')
 }

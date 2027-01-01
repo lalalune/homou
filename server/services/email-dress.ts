@@ -5,6 +5,9 @@ import { DEFAULT_EMAIL } from '../../shared/campaigns.ts'
 import type { EmailSettings, MessageView } from '../../shared/types.ts'
 import { db, emailSends, workflows } from '../db/index.ts'
 import { cloudUrl, signKey } from '../providers/cloud.ts'
+import { mailboxRow, readsMail } from '../providers/email-adapter.ts'
+import { MAIN } from '../providers/google-auth.ts'
+import { accountFor } from './mailboxes.ts'
 import { isMany } from './messages.ts'
 import { plainText } from './protection.ts'
 
@@ -68,7 +71,8 @@ export function dress(m: MessageView): Outgoing {
   // Rates are only out of emails that could be counted at all.
   db.update(emailSends).set({ links, tracksOpens: opens, tracksClicks: clicks }).where(eq(emailSends.messageId, m.id)).run()
 
-  const from = m.fromAddress?.includes('@') ? `<mailto:${m.fromAddress}?subject=${encodeURIComponent(`unsubscribe ${token}`)}>` : null
+  const box = mailboxRow(m.mailboxId ?? MAIN), answers = !box || readsMail(box) ? m.fromAddress : box.replyTo && accountFor(box.replyTo) && box.replyTo
+  const from = answers && answers.includes('@') ? `<mailto:${answers}?subject=${encodeURIComponent(`unsubscribe ${token}`)}>` : null
   const ways = automated && look?.optOutHeader !== false ? [url && `<${url}/u/${token}>`, from].filter(way => way != null) : []
   return {
     ...m, html, body, textOnly, untracked: opens || clicks ? { html: m.html, body: m.body } : undefined, footer: look ? optOut(look, token) : many ? optOut(TO_MANY, token) : undefined,

@@ -9,7 +9,7 @@ export type EventType =
   | 'opportunity.created' | 'opportunity.updated' | 'opportunity.stage_changed' | 'opportunity.status_changed'
   | 'appointment.booked' | 'appointment.updated' | 'appointment.status_changed'
   | 'message.received' | 'message.sent' | 'message.failed' | 'call.completed' | 'call.result'
-  | 'approval.decided'
+  | 'approval.decided' | 'form.submitted'
   | 'email.opened' | 'email.clicked' | 'email.replied' | 'email.bounced' | 'email.unsubscribed' | 'campaign.started' | 'campaign.labelled' | 'campaign.finished'
 
 export type CrmEvent = {
@@ -39,6 +39,7 @@ export type ActorContext = {
   eyes: Eyes | null
   /** Questions to the database only find what `eyes` may see. Only while somebody reads: a change is checked at the door and then sees everything. */
   looks: boolean
+  token?: { id: string; asks: boolean }
 }
 export const NO_START = 98
 type Switch = Pick<ActorContext, 'actor' | 'depth'> & Partial<ActorContext>
@@ -46,7 +47,7 @@ const NOBODY: ActorContext = { actor: 'me', depth: 0, by: null, eyes: null, look
 const store = new AsyncLocalStorage<ActorContext>()
 export const currentActor = (): ActorContext => store.getStore() ?? NOBODY
 /** Runs fn so everything it changes is recorded as done by this actor. Who is behind it and what they see stay as they are unless they are given. `runId` left out is none. */
-export const runAs = <T>(ctx: Switch, fn: () => T): T => { const { by, eyes, looks, alone } = currentActor(); return store.run({ by, eyes, looks, ...(!('by' in ctx) && { alone }), ...ctx }, fn) }
+export const runAs = <T>(ctx: Switch, fn: () => T): T => { const { by, eyes, looks, alone, token } = currentActor(); return store.run({ by, eyes, looks, token, ...(!('by' in ctx) && { alone }), ...ctx }, fn) }
 /** The CRM's own work, whoever caused it: it sees everything. `by` stays, so what comes of it still says who was behind it. */
 export const asCrm = <T>(fn: () => T): T => runAs({ ...currentActor(), eyes: null, looks: false }, fn)
 /** The other way round, in the middle of a change: only what whoever is behind it sees. For a change that finds its records by a filter, a name or "whoever is next", because the door only checks ids. */
@@ -104,7 +105,7 @@ export function missedSince(mark: string | undefined): string[] | null {
   return start === START && missed >= 0 && missed <= lately.length ? [...new Set(lately.slice(lately.length - missed).flat())] : null
 }
 /** It stands for what several people did, so it is nobody's, and it sees everything: the booking page is made from here. */
-const tell = () => runAs({ ...currentActor(), by: null, eyes: null, looks: false }, tellAll)
+const tell = () => runAs({ ...currentActor(), by: null, eyes: null, looks: false, token: undefined }, tellAll)
 function tellAll() {
   const batch = [...dirty]
   dirty = new Set()
@@ -127,6 +128,6 @@ export function onChanged(send: (topics: string[]) => void, whose?: string) {
   return () => { listeners.delete(send) }
 }
 /** For parts of the server that follow what changes. Unlike an open tab, they do not count as someone looking. */
-export const onTopics = (fn: (topics: string[]) => void) => { followers.add(fn) }
+export const onTopics = (fn: (topics: string[]) => void) => { followers.add(fn); return () => { followers.delete(fn) } }
 /** Whether anyone is looking at the CRM right now, so background checks can slow down when nobody is. */
 export const tabsOpen = () => listeners.size > 0

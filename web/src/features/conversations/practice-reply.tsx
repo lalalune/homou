@@ -41,7 +41,7 @@ export function NoPracticeReply({ channel, name, samples }: { channel: 'sms' | '
   }
   return (
     <div className="flex items-start gap-2 px-1 pt-1.5 text-xs text-muted-foreground">
-      <p className="flex-1 text-pretty">{channel === 'email' ? 'Google' : 'Your phone number'} is connected, so what you write to {name} really goes out and only {name} can answer. To try things out, {samples ? <button type="button" className={link} onClick={() => void show()}>reply as a sample person</button> : <Link to="/settings/data" className={link}>add the sample people</Link>}.</p>
+      <p className="flex-1 text-pretty">{channel === 'email' ? 'Your mailbox' : 'Your phone number'} is connected, so what you write to {name} really goes out and only {name} can answer. To try things out, {samples ? <button type="button" className={link} onClick={() => void show()}>reply as a sample person</button> : <Link to="/settings/data" className={link}>add the sample people</Link>}.</p>
       <button type="button" aria-label="Got it, do not show this again" title="Got it" onClick={() => setRead(true)} className="rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><X className="size-3.5" /></button>
     </div>
   )

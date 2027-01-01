@@ -29,7 +29,7 @@ const ACTIVE = 'font-medium text-foreground after:absolute after:inset-x-2 after
 
 /** The tab next to all contacts, for people who are only here because an automation writes to them. */
 export const COLD = 'cold'
-export function SmartListTabs({ lists, active, onSelect, contents }: { lists: SmartListView[]; active: string | null; onSelect: (id: string | null) => void; contents: ListContents }) {
+export function SmartListTabs({ lists, active, onSelect, contents }: { lists: SmartListView[]; active: string | null; onSelect: (id: string | null) => void; contents: ListContents | null }) {
   const { data: cold } = useQuery({ queryKey: ['contacts', 'cold'], queryFn: () => api.get<{ count: number }>('/contacts/cold') })
   const [renaming, setRenaming] = useState<string | null>(null), me = useMe(), may = useMay(), team = !!me && !me.alone, [, saveOrder] = usePref<string[]>('list_order', [])
   /** Your own ones, and with the right also what is everybody's. */
@@ -65,7 +65,7 @@ export function SmartListTabs({ lists, active, onSelect, contents }: { lists: Sm
           </ListTab>
         ))}
       </SortableList>
-      {active !== COLD && (
+      {active !== COLD && contents && (
         <SaveListPopover onSave={name => create({ name, ...contents })}>
           <Button variant="ghost" size="icon-xs" aria-label="Save this view as a new list" title="Save this view as a new list" className="ml-1 text-muted-foreground"><Plus className="size-3.5" /></Button>
         </SaveListPopover>

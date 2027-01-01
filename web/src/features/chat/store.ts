@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
 import type { AiRunView } from '@shared/ai'
-import { isTier, ranOn, type ModelChoice, type ModelsView } from '@shared/models'
+import { isTier, ranOn, type Effort, type Model, type ModelChoice, type ModelsView } from '@shared/models'
 import type { AiStep, FileRow } from '@shared/types'
 import { streamChat } from '@/features/ai/data'
 import { asProblem, type AiProblem } from '@/features/ai/notice'
@@ -69,8 +69,12 @@ export function useChatModel(threadId: string | null): [ModelChoice, (choice: Mo
   use(() => threadId && picks.get(threadId))
   return [modelOf(threadId, runs, view, usual), choice => { if (threadId) { picks.set(threadId, choice); tell() } setUsual(choice) }]
 }
+const prefs = () => queryClient.getQueryData<{ [CHAT_PREF]?: ModelChoice | null; [EFFORT_PREF]?: Effort | null; [RUSH_PREF]?: boolean | null }>(['prefs']) ?? {}
 /** The same for a question that is asked from somewhere else, as far as it is known by then. */
-export const chatModel = (threadId: string | null) => modelOf(threadId, queryClient.getQueryData(threadQuery(threadId ?? '')), queryClient.getQueryData(MODELS_KEY), (queryClient.getQueryData<Record<string, ModelChoice>>(['prefs'])?.[CHAT_PREF]) ?? 'smart')
+export const chatModel = (threadId: string | null) => modelOf(threadId, queryClient.getQueryData(threadQuery(threadId ?? '')), queryClient.getQueryData(MODELS_KEY), prefs()[CHAT_PREF] ?? 'smart')
+
+export const EFFORT_PREF = 'ai_chat_effort', RUSH_PREF = 'ai_chat_rush'
+export const tuned = (model: Model | undefined, effort: Effort | null | undefined, rush: boolean | null | undefined) => ({ effort: effort && model?.efforts?.includes(effort) ? effort : undefined, rush: !!rush && !!model?.rush })
 
 // ---- Asking ----
 
@@ -94,7 +98,7 @@ export function ask(threadId: string | null, { text, files = [], path, model, re
   tell()
   void (async () => {
     try {
-      const run = await streamChat({ threadId: id, message: text, model, replaces, fileIds: files.map(f => f.id), ...(path ? { context: { path } } : {}) }, {
+      const run = await streamChat({ threadId: id, message: text, model, ...tuned(resolve(queryClient.getQueryData(MODELS_KEY), model).model, prefs()[EFFORT_PREF], prefs()[RUSH_PREF]), replaces, fileIds: files.map(f => f.id), ...(path ? { context: { path } } : {}) }, {
         onStart: ({ runId }) => { keys.set(runId, key); change(id, key, l => ({ ...l, runId })) },
         onText: delta => change(id, key, l => ({ ...l, text: l.text + delta })),
         // Words said before a step come back as a step of their own.

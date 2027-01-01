@@ -23,6 +23,7 @@ import { useAccount, useMe, usePref, useTeam, type Account } from '@/lib/queries
 import { StoredOnline } from './data-place'
 import { DesktopApp } from './desktop-app'
 import { Group } from './group'
+import { useSample } from './sample'
 
 type Backup = { name: string; size: number; createdAt: number }
 const startedAt = () => api.get<{ since: number }>('/health').then(h => h.since)
@@ -94,15 +95,10 @@ function Practice({ account }: { account: Account }) {
 }
 
 function Sample({ account }: { account: Account }) {
-  const confirm = useConfirm()
-  const [busy, setBusy] = useState(false)
-  const run = async (change: () => Promise<unknown>, done: string) => { setBusy(true); try { await change(); toast.success(done) } catch (err) { showError(err) } setBusy(false) }
-  const remove = async () => {
-    if (await confirm({ title: 'Remove the sample data?', description: 'The sample contacts go, along with their messages, opportunities, tasks and appointments. Your own contacts stay.', action: 'Remove', destructive: true })) await run(() => api.del('/account/sample'), 'Sample data removed')
-  }
+  const { busy, load, remove } = useSample()
   return (
     <Group id="sample" title="Sample data" description={account.sampleLoaded ? 'Made-up people, conversations and opportunities are loaded, so you can look around.' : 'Fill the CRM with made-up people, conversations and opportunities to look around. You can take them out again at any time.'}
-      actions={<Button variant="outline" size="sm" disabled={busy} onClick={() => (account.sampleLoaded ? remove() : run(() => api.post('/account/sample'), 'Sample data loaded'))}>{busy && <Spinner />}{account.sampleLoaded ? 'Remove' : 'Load'}</Button>}>{null}</Group>
+      actions={<Button variant="outline" size="sm" disabled={busy} onClick={() => void (account.sampleLoaded ? remove() : load())}>{busy && <Spinner />}{account.sampleLoaded ? 'Remove' : 'Load'}</Button>}>{null}</Group>
   )
 }
 

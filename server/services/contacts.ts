@@ -5,7 +5,7 @@ import type { ConditionGroup, Contact, ContactView, Conversation, Dnd, Tag } fro
 import { matches } from '../../shared/conditions.ts'
 import { byName } from '../../shared/words.ts'
 import { triggerDef } from '../../shared/workflows.ts'
-import { activities, appointments, companies, contacts, contactTags, conversations, db, emailSends, files, forgotten, messages, calls, notes, opportunities, settings, silenced, tags, tasks, aiRuns, approvals, withDeleted, workflowPeople, workflowRuns, seesAll, contactFollowers } from '../db/index.ts'
+import { activities, appointments, companies, contacts, contactTags, conversations, db, emailSends, files, formAnswers, forgotten, messages, calls, notes, opportunities, projects, segments, settings, silenced, tags, tasks, aiRuns, approvals, withDeleted, workflowPeople, workflowRuns, seesAll, contactFollowers } from '../db/index.ts'
 import { ai } from '../lib/ai-hooks.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
@@ -16,9 +16,12 @@ import { logActivity, logChanges, logMany, notify } from './activity.ts'
 import { adder, assign, follow, letFollowersGo, tell } from './assign.ts'
 import { refreshConsent } from './consent.ts'
 import { keepAddresses } from './email-log.ts'
+import { moveLock } from './locks.ts'
 import { forMe, nameOf, personForNew, team, whoseOnly } from './members.ts'
 import { letGo } from './opportunities.ts'
+import { chosenProject } from './projects.ts'
 import { arrange, foundIn, inOrder } from './search.ts'
+import { inGroups } from './segments.ts'
 import { addTag, removeTag } from './tags.ts'
 import { bringBack } from './trash.ts'
 
@@ -94,6 +97,7 @@ const FILTERED: Record<string, { at: SQL | SQLiteColumn; read?: (v: unknown) => 
   timezone: { at: contacts.timezone }, date_of_birth: { at: contacts.dateOfBirth }, dnd_sms: blocked('sms'), dnd_email: blocked('email'), dnd_call: blocked('call'), created_at: { at: contacts.createdAt }, last_activity_at: { at: contacts.lastActivityAt },
   last_inbound_at: { at: sql`(select ${conversations.lastInboundAt} from ${conversations} where ${conversations.contactId} = ${contacts.id})` }, last_outbound_at: { at: sql`(select ${conversations.lastOutboundAt} from ${conversations} where ${conversations.contactId} = ${contacts.id})` },
   follower_ids: { at: sql`(select json_group_array(member_id) from ${contactFollowers} where ${contactFollowers.contactId} = ${contacts.id})`, read: v => JSON.parse(v as string) },
+  project_id: { at: sql`(select id from ${projects} where id = ${contacts.projectId} and deleted_at is null)` }, segment_id: { at: sql`(select id from ${segments} where id = ${contacts.segmentId} and deleted_at is null)` },
   open_opportunities: { at: sql`(select count(*) from ${opportunities} where ${opportunities.contactId} = ${contacts.id} and ${opportunities.status} = 'open')` },
 }
 const COLUMNS = getTableColumns(contacts)
@@ -218,7 +222,7 @@ export function findOrCreateCompany(name: string, assignedId = currentActor().de
   // A link to one they do not see would show it to them, and a word about it would give it away. So they get one of their own, and whoever has the other one can put the two together.
   if (hidden && depth < 99) notify(`${nameOf(by)} added a second "${name}"`, { to: hidden.assignedId ? [hidden.assignedId] : undefined, body: 'They do not see the one that is here already. Look whether the two belong together.', link: `/companies/${hidden.id}` })
   changed('companies')
-  return db.insert(companies).values({ name, assignedId }).returning({ id: companies.id }).get().id
+  return db.insert(companies).values({ name, assignedId, projectId: chosenProject() }).returning({ id: companies.id }).get().id
 }
 function assertUnique(emails: (string | null | undefined)[], phones: (string | null | undefined)[], selfId?: string) {
   for (const address of [...emails.map(email => ({ email })), ...phones.map(phone => ({ phone }))]) {
@@ -258,7 +262,7 @@ const ASKED = 'They had asked for this before you deleted them, and it still cou
 /** For callers that already cleaned the values and checked for duplicates. */
 export function insertContact(values: Partial<Contact>, tagNames: string[] = [], direct?: string | null) {
   const asked = askedBefore(addressesOf(values))
-  const row = db.insert(contacts).values({ ...values, assignedId: values.assignedId === undefined ? whoseNew(direct) : values.assignedId, ...(asked && { dnd: { ...values.dnd, ...asked } }), lastActivityAt: Date.now() }).returning().get()
+  const row = db.insert(contacts).values({ ...inGroups(values), assignedId: values.assignedId === undefined ? whoseNew(direct) : values.assignedId, ...(asked && { dnd: { ...values.dnd, ...asked } }), lastActivityAt: Date.now() }).returning().get()
   logActivity({ type: 'contact_created', title: 'Contact added', contactId: row.id, meta: { source: row.source } })
   if (asked) logActivity({ type: 'dnd', title: ASKED, contactId: row.id, meta: { dnd: row.dnd } })
   for (const t of tagNames) addTag(row.id, t)
@@ -273,8 +277,8 @@ export function insertContact(values: Partial<Contact>, tagNames: string[] = [],
  */
 export function insertContacts(people: { id: string; values: Partial<Contact>; tags: Tag[] }[]) {
   const silent = people.flatMap(p => { const asked = askedBefore(addressesOf(p.values)); if (!asked) return []; p.values = { ...p.values, dnd: { ...p.values.dnd, ...asked } }; return [p] })
-  const now = Date.now(), pairs = people.flatMap(p => [...new Map(p.tags.map(t => [t.id, t])).values()].map(tag => ({ contactId: p.id, tag })))
-  byHundreds(people, some => db.insert(contacts).values(some.map(p => ({ ...p.values, id: p.id, lastActivityAt: now }))).run())
+  const now = Date.now(), projectId = chosenProject(), pairs = people.flatMap(p => [...new Map(p.tags.map(t => [t.id, t])).values()].map(tag => ({ contactId: p.id, tag })))
+  byHundreds(people, some => db.insert(contacts).values(some.map(p => ({ ...(p.values.projectId || p.values.segmentId ? inGroups(p.values) : { projectId, ...p.values }), id: p.id, lastActivityAt: now }))).run())
   byHundreds(pairs, some => db.insert(contactTags).values(some.map(p => ({ contactId: p.contactId, tagId: p.tag.id }))).run())
   logMany([
     ...people.map(p => ({ type: 'contact_created', title: 'Contact added', contactId: p.id, meta: { source: p.values.source ?? null } })),
@@ -296,7 +300,7 @@ function dndTitle(was: Record<string, any>, now: Record<string, any>) {
 /** `dndReason` is what the timeline says when do not disturb changes. Without it, it says what was turned off or on. */
 export function updateContact(id: string, { assignedId, ...input }: ContactInput, dndReason?: string): ContactView {
   const before = getContact(id)
-  const values = lineUp(clean(input), before)
+  const values = lineUp(inGroups(clean(input), before), before)
   if (values.custom) {
     values.custom = { ...before.custom, ...values.custom }
     for (const [k, v] of Object.entries(values.custom)) if (v == null || v === '') delete values.custom[k]
@@ -448,7 +452,7 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     // What waits for a yes goes to the kept contact, and so does an agent that carries on after it. A question about deleting the other one was never about them.
     tx.update(approvals).set({ args: sql`replace(${approvals.args}, ${otherId}, ${keepId})` }).where(and(eq(approvals.contactId, otherId), ne(approvals.tool, 'delete_record'))).run()
     tx.update(settings).set({ value: sql`replace(${settings.value}, ${otherId}, ${keepId})` }).where(like(settings.key, 'ai_held:%')).run()
-    for (const table of [messages, calls, notes, tasks, files, opportunities, appointments, activities, aiRuns, approvals, workflowRuns] as const)
+    for (const table of [messages, calls, notes, tasks, files, opportunities, appointments, activities, aiRuns, approvals, workflowRuns, formAnswers] as const)
       tx.update(table as typeof notes).set({ contactId: keepId }).where(eq((table as typeof notes).contactId, otherId)).run()
     // Whoever had the other one, or followed them, still sees who is left.
     tx.run(sql`update or ignore ${contactFollowers} set contact_id = ${keepId} where contact_id = ${otherId}`)
@@ -457,6 +461,7 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     tx.run(sql`update or ignore ${workflowPeople} set contact_id = ${keepId} where contact_id = ${otherId}`)
     // The tags, deals and messages that came along may be the goal someone was waiting at, so those runs look again at the next tick.
     tx.update(workflowRuns).set({ resumeAt: Date.now() }).where(and(eq(workflowRuns.contactId, keepId), eq(workflowRuns.status, 'waiting'), sql`json_extract(${workflowRuns.vars}, '$.state.goal')`)).run()
+    moveLock(otherId, keepId)
     tx.delete(contacts).where(eq(contacts.id, otherId)).run()
     const patch: Record<string, unknown> = {}
     // Whoever is called Madonna has no last name to bring along, and must not get the old one.
@@ -471,14 +476,15 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     const lastActivityAt = Math.max(keep.lastActivityAt ?? 0, other.lastActivityAt ?? 0) || null
     // Removing the sample people must never take a real one along.
     const sample = keep.sample && other.sample
+    const { projectId, segmentId } = take.includes('projectId') || take.includes('segmentId') || (!keep.segmentId && (!keep.projectId || keep.projectId === other.projectId)) ? other : keep
     const assignedId = keep.assignedId ?? other.assignedId
     if (other.assignedId && other.assignedId !== assignedId) follow(keepId, [other.assignedId])
-    tx.update(contacts).set({ ...patch, assignedId, email, phone, additionalEmails, additionalPhones, dnd, custom, aiMode, sample, lastActivityAt, createdAt: Math.min(keep.createdAt, other.createdAt) }).where(eq(contacts.id, keepId)).run()
+    tx.update(contacts).set({ ...patch, projectId, segmentId, assignedId, email, phone, additionalEmails, additionalPhones, dnd, custom, aiMode, sample, lastActivityAt, createdAt: Math.min(keep.createdAt, other.createdAt) }).where(eq(contacts.id, keepId)).run()
   })
   logActivity({ type: 'contact_merged', title: `Merged with ${other.name}`, contactId: keepId })
   refreshConsent(keepId)
   letFollowersGo(keepId)
-  changed('contacts', 'conversations', 'messages', 'notes', 'files', 'companies', 'tags', 'workflows', 'agents', ...NAMED_IN)
+  changed('contacts', 'conversations', 'messages', 'notes', 'files', 'companies', 'tags', 'workflows', 'agents', 'projects', 'segments', 'locks', ...NAMED_IN)
   return getContact(keepId)
 }
 /** Whatever still needs an answer in either conversation stays in sight. One without messages was only ever looked at. */

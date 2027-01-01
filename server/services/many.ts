@@ -11,6 +11,7 @@ import { inParts } from '../lib/parts.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { every } from '../lib/ticker.ts'
+import { goesLater } from '../providers/google.ts'
 import { checkFirst, sending, triedAt } from '../providers/twilio.ts'
 import { forgetActivity, notify } from './activity.ts'
 import { acting, isAdmin, nameOf } from './members.ts'
@@ -83,8 +84,9 @@ function finished(id: string) {
   const whose = sender(id)
   if (!all.length) return setBatch(id, null)
   const failed = all.filter(r => r.status === 'failed').reduce((n, r) => n + r.n, 0), good = all.reduce((n, r) => n + r.n, 0) - failed, what = all[0].channel === 'sms' ? 'text' : 'email', people = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'person' : 'people'}`
+  const later = failed ? db.select({ error: messages.error }).from(messages).where(and(eq(messages.runId, id), MANY, eq(messages.status, 'failed'))).all().filter(m => goesLater(m.error)).length : 0
   setBatch(id, null)
-  notify(all[0].simulated ? `Practice: your ${what} would have gone to ${people(good)}` : `Your ${what} went out to ${people(good)}`, { body: failed ? `${people(failed)} did not get it. Their conversation says why.` : undefined, link: '/conversations', ...whose })
+  notify(all[0].simulated ? `Practice: your ${what} would have gone to ${people(good)}` : `Your ${what} went out to ${people(good)}`, { body: [failed > later && `${people(failed - later)} did not get it. Their conversation says why.`, later > 0 && `${people(later)} will still get it by itself once the mailbox works again, so do not send it again.`].filter(Boolean).join(' ') || undefined, link: '/conversations', ...whose })
 }
 
 const sentBy = (id: string) => batches()[id]?.by ?? FIRST_ID

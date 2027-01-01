@@ -104,7 +104,8 @@ const RESPONSES: Kind = {
   path: '/responses',
   read(company, b, plan) {
     // On a ChatGPT plan it takes less, and tools only in a group.
-    only(company, b, ['model', 'instructions', 'input', 'store', 'stream', 'include', 'prompt_cache_key', ...(plan ? [] : ['max_output_tokens']), 'reasoning', 'tools', 'text'])
+    only(company, b, ['model', 'instructions', 'input', 'store', 'stream', 'include', 'prompt_cache_key', ...(plan ? [] : ['max_output_tokens', ...(company === 'openai' ? ['service_tier'] : [])]), 'reasoning', 'tools', 'text'])
+    need(b.service_tier === undefined || b.service_tier === 'priority', 'Invalid service_tier', company)
     if (plan) need(!b.tools || (b.tools.length === 1 && b.tools[0].type === 'namespace' && b.tools[0].tools.length && b.input.every((i: Json) => !/^function_call/.test(i.type) || i.namespace === 'crm')), 'subscription_sharing_unsupported_capability')
     need(b.store === false && b.stream === true && Array.isArray(b.input), 'This stand-in is only asked without storing, and as a stream', company)
     need(b.include?.includes('reasoning.encrypted_content'), 'Without this the thinking cannot come back', company)
@@ -122,7 +123,7 @@ const RESPONSES: Kind = {
     for (const i of after) need(['reasoning', 'message', 'function_call', 'function_call_output', undefined].includes(i.type), `Unknown item ${i.type}`, company)
     return { heard, items: after, results: results.map(r => ({ id: r.call_id, text: r.output, failed: /^This did not work: /.test(r.output) })), again: after.at(-1)?.role === 'user' }
   },
-  write(company, s, _, plan) {
+  write(company, s, h, plan) {
     const items: Json[] = [{ type: 'reasoning', id: `rs_${s.sign}`, summary: [], encrypted_content: s.sign }], events: unknown[] = [{ type: 'response.created', response: { id: 'resp_1', status: 'in_progress', error: null } }]
     if (s.text) items.push({ type: 'message', id: `msg_${s.sign}`, role: 'assistant', status: 'completed', ...(company === 'openai' && { phase: s.calls.length ? 'commentary' : 'final_answer' }), content: [{ type: 'output_text', text: s.text, annotations: [] }] })
     for (const c of s.calls) items.push({ type: 'function_call', id: `fc_${c.id}`, call_id: c.id, name: c.name, arguments: argsText(c.args), status: 'completed', ...(plan && { namespace: 'crm' }) })
@@ -132,7 +133,7 @@ const RESPONSES: Kind = {
       if (item.type === 'function_call' && company === 'openai') for (const delta of pieces(item.arguments, 9)) events.push({ type: 'response.function_call_arguments.delta', output_index, item_id: item.id, delta })
       events.push({ type: 'response.output_item.done', output_index, item })
     })
-    events.push({ type: 'response.completed', response: { id: 'resp_1', status: 'completed', error: null, incomplete_details: null, output: items, usage: { input_tokens: s.used.input + s.used.cached, input_tokens_details: { cached_tokens: s.used.cached }, output_tokens: s.used.output, output_tokens_details: { reasoning_tokens: 2 }, ...(company === 'grok' && { cost_in_usd_ticks: 12_345_000 }) } } })
+    events.push({ type: 'response.completed', response: { id: 'resp_1', status: 'completed', error: null, incomplete_details: null, output: items, ...(company === 'openai' && { service_tier: h.body.service_tier ?? 'default' }), usage: { input_tokens: s.used.input + s.used.cached, input_tokens_details: { cached_tokens: s.used.cached }, output_tokens: s.used.output, output_tokens_details: { reasoning_tokens: 2 }, ...(company === 'grok' && { cost_in_usd_ticks: 12_345_000 }) } } })
     return { events: company === 'grok' ? [...events, '[DONE]'] : events, items }
   },
 }
@@ -339,7 +340,7 @@ export class FakeModels {
         return json(200, { text: this.said })
       }
       const text = sent.toString(), body = text ? JSON.parse(text) as Json : {}, kind = kindOf(company)
-      if (path !== kind.path) { this.asked.push({ company, path, heard: null, headers: q.headers }); return json(200, plan && path === '/models' ? { models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }, { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list' }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' }] } : this.other(company, path, body)) }
+      if (path !== kind.path) { this.asked.push({ company, path, heard: null, headers: q.headers }); return json(200, plan && path === '/models' ? { models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] }, { slug: 'gpt-6-luna', display_name: 'GPT-6 Luna', visibility: 'list' }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' }] } : this.other(company, path, body)) }
       const rude = this.rude[company]?.shift()
       if (rude && !rude.after) throw new No(rude.status, rude.body, rude.headers)
       const { heard, items, results, again } = kind.read(company, body, plan)

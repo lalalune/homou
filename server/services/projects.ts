@@ -1,12 +1,15 @@
 import { and, asc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import type { Me } from '../../shared/team.ts'
 import type { Project, ProjectView } from '../../shared/types.ts'
 import { companies, contacts, db, opportunities, pipelines, projects, segments } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
+import { getPref } from '../lib/settings.ts'
+import { adder } from './assign.ts'
 import { normalizeDomain } from './companies.ts'
 import { foundIn, inOrder } from './search.ts'
 
-export type ProjectInput = Partial<Omit<Project, 'id' | 'createdAt' | 'updatedAt'>>
+export type ProjectInput = Partial<Omit<Project, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'>>
 
 const HAYSTACK = sql`${projects.name} || ' ' || ${projects.slug} || ' ' || coalesce(${projects.domain}, '') || ' ' || coalesce(${projects.description}, '')`
 
@@ -47,9 +50,22 @@ function toViews(rows: Project[]): ProjectView[] {
   })
 }
 
+export function groupsInUse(): Me['groups'] {
+  const all = db.select({ id: projects.id, name: projects.name, status: projects.status }).from(projects).where(isNull(projects.deletedAt)).orderBy(inOrder(projects.name)).all()
+  const some = !!db.select({ id: segments.id }).from(segments).where(isNull(segments.deletedAt)).limit(1).get()
+  return all.length || some ? { projects: all.map(({ id, name, status }) => ({ id, name, ...(status === 'archived' && { archived: true as const }) })), segments: some } : undefined
+}
+
+export const projectThere = (id: string | null | undefined): string | null => (id && db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), ne(projects.status, 'archived'), isNull(projects.deletedAt))).get()?.id) || null
+export function chosenProject(): string | null {
+  const { actor, token } = currentActor()
+  return actor === 'me' && !token && adder() ? projectThere(getPref<string>('active_project')) : null
+}
+
 export function listProjects(q: { status?: Project['status']; search?: string } = {}): ProjectView[] {
   const needle = q.search?.trim()
   const where = and(
+    isNull(projects.deletedAt),
     q.status ? eq(projects.status, q.status) : undefined,
     needle ? foundIn(HAYSTACK, needle) : undefined,
   )
@@ -58,7 +74,7 @@ export function listProjects(q: { status?: Project['status']; search?: string } 
 }
 
 export function getProject(id: string): ProjectView {
-  const row = db.select().from(projects).where(eq(projects.id, id)).get()
+  const row = db.select().from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt))).get()
   if (!row) throw notFound('Project')
   return toViews([row])[0]
 }
@@ -79,7 +95,7 @@ export function createProject(input: ProjectInput): ProjectView {
     description: input.description?.trim() || null,
     status: input.status ?? 'active',
   }).returning().get()
-  changed('projects')
+  changed('projects', 'me')
   return getProject(row.id)
 }
 
@@ -102,13 +118,15 @@ export function updateProject(id: string, input: ProjectInput): ProjectView {
   if (input.status !== undefined) values.status = input.status
   if (Object.keys(values).length) {
     db.update(projects).set(values).where(eq(projects.id, id)).run()
-    changed('projects', ...(values.name !== undefined && values.name !== before.name ? ['segments', 'pipelines'] : []))
+    changed('projects', 'me', ...(values.name !== undefined && values.name !== before.name ? ['segments', 'pipelines'] : []))
   }
   return getProject(id)
 }
 
-export function deleteProject(id: string): void {
-  const { changes } = db.delete(projects).where(eq(projects.id, id)).run()
+function setAway(id: string, deletedAt: number | null) {
+  const { changes } = db.update(projects).set({ deletedAt }).where(eq(projects.id, id)).run()
   if (!changes) throw notFound('Project')
-  changed('projects', 'segments', 'pipelines', 'companies', 'contacts', 'opportunities')
+  changed('projects', 'segments', 'pipelines', 'companies', 'contacts', 'opportunities', 'me')
 }
+export function deleteProject(id: string): void { getProject(id); setAway(id, Date.now()) }
+export function bringBackProject(id: string): ProjectView { setAway(id, null); return getProject(id) }

@@ -21,9 +21,9 @@ const formatOf = ({ company }: Spec): Format => (company === 'openai' || company
 
 /** DeepSeek takes twice as much on working days in China. Its holidays are not known here, so on those it counts a little too much. */
 const busyHours = (d = new Date()) => d.getUTCDay() % 6 !== 0 && ((d.getUTCHours() >= 1 && d.getUTCHours() < 4) || (d.getUTCHours() >= 6 && d.getUTCHours() < 10))
-export function costOf({ input, output, read = input, write = input, over, peak }: Price, u: Used): number {
+export function costOf({ input, output, read = input, write = input, over, peak, rush = 1 }: Price, u: Used): number {
   const long = !!over && u.input + u.cacheRead + u.cacheWrite > over.tokens, goesIn = u.input * input + u.cacheRead * read + u.cacheWrite * write
-  return (goesIn * (long ? over.input : 1) + u.output * output * (long ? over.output : 1)) * (peak && busyHours() ? 2 : 1) / 1e6
+  return (goesIn * (long ? over.input : 1) + u.output * output * (long ? over.output : 1)) * (peak && busyHours() ? 2 : 1) * (u.rushed ? rush : 1) / 1e6
 }
 
 // ---- Files ----
@@ -58,17 +58,18 @@ const guess = (letters: number) => Math.ceil(letters / 4)
 export const viaCompany = (model: Spec, access: () => Promise<Access>): Driver => async req => {
   const { company, name } = model, key = `${company}/${model.id}`, who = COMPANY[company].name
   const parts = await partsOf(model, req.files ?? [], req.prompt), tools = model.can.tools ? toolsFor(company, req.tools) : [], shape = req.schema ? shapeOf(company, req.schema) : null
+  const rush = !!req.rush && !!model.price?.rush
   let asked = 0, heard = 0, sent = false, open = false, onPlan = false, say = (_: string) => {}
   const add = (u: Used) => {
     req.usage.input += u.input; req.usage.output += u.output; req.usage.cacheRead += u.cacheRead; req.usage.cacheWrite += u.cacheWrite
     // Without a price it counts as much as the dearest one there, so the monthly limit still holds. The catalog sees to that.
     req.usage.usd = (req.usage.usd ?? 0) + (u.usd ?? (model.price ? costOf(model.price, u) : 0))
   }
-  const addGuess = (more = 0) => add({ input: guess(asked), output: guess(heard + more), cacheRead: 0, cacheWrite: 0 })
+  const addGuess = (more = 0) => add({ input: guess(asked), output: guess(heard + more), cacheRead: 0, cacheWrite: 0, rushed: rush && !onPlan })
   const begin = (): Talk => {
     const basic = simple.has(key), told = shape && (basic || model.shape === 'json' || model.shape === 'words')
     const setup: Setup = {
-      model, parts, tools, effort: basic ? null : req.effort ?? 'low', system: told ? `${req.system}\n\n${inWords(shape)}` : req.system, shape: shape && !basic && model.shape !== 'words' ? shape : null,
+      model, parts, tools, effort: basic ? null : req.effort ?? 'low', rush: rush && !basic, system: told ? `${req.system}\n\n${inWords(shape)}` : req.system, shape: shape && !basic && model.shape !== 'words' ? shape : null,
       onText: delta => { heard += delta.length; say(delta) },
       async *send(path, body) {
         asked = JSON.stringify(body, (k, v) => (['image_url', 'file_data', 'data', 'images'].includes(k) ? undefined : v)).length

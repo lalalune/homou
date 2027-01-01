@@ -4,8 +4,7 @@ import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { app } from '../server/app.ts'
 import { approvals, blocklist, contactLocks, db, members } from '../server/db/index.ts'
-import { probeLiveServer, resolveMcpRuntime, runStdioServer } from '../server/mcp/cli.ts'
-import { buildConnectConfig } from '../server/mcp/server.ts'
+import { makeHttpCaller, runStdioServer } from '../server/mcp/cli.ts'
 import { MCP_RESOURCES, MCP_TOOLS, type ApiCaller } from '../server/mcp/tools.ts'
 import { setSetting } from '../server/lib/settings.ts'
 import { createContact } from '../server/services/contacts.ts'
@@ -38,35 +37,36 @@ afterEach(() => {
   db.delete(blocklist).run()
 })
 
-describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
+describe('native Homou MCP server (Streamable HTTP + stdio)', () => {
   it('handles initialize, tools/list, resources/list, and resources/read over POST /api/mcp', async () => {
-    const infoRes = await app.request('http://localhost:4747/api/mcp', { headers: { host: 'localhost:4747' } }, { door: 'home' })
+    const { token } = createToken(FIRST_ID, { name: 'Owner MCP Token' }), ask = (payload: unknown) => mcpHttp(payload, { token, door: 'home' })
+    const infoRes = await app.request('http://localhost:4747/api/mcp', { headers: { host: 'localhost:4747', authorization: `Bearer ${token}` } }, { door: 'home' })
     expect(infoRes.status).toBe(200)
     expect(await infoRes.json()).toMatchObject({ name: 'homou', transport: 'streamable-http', tools: 15, resources: 2 })
 
-    const initRes = await mcpHttp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-client', version: '1.0' } } })
+    const initRes = await ask({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-client', version: '1.0' } } })
     expect(initRes.status).toBe(200)
     const init = await initRes.json() as any
     expect(init.result).toMatchObject({ protocolVersion: '2025-03-26', serverInfo: { name: 'homou' }, capabilities: { tools: {}, resources: {} } })
 
-    const notifRes = await mcpHttp({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    const notifRes = await ask({ jsonrpc: '2.0', method: 'notifications/initialized' })
     expect(notifRes.status).toBe(202)
 
-    const toolsRes = await mcpHttp({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    const toolsRes = await ask({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const toolsJson = await toolsRes.json() as { result: { tools: { name: string }[] } }
     expect(toolsJson.result.tools.map(t => t.name)).toEqual(MCP_TOOLS.map(t => t.name))
     expect(toolsJson.result.tools).toHaveLength(15)
     expect(toolsJson.result.tools.map(t => t.name)).toContain('homou_projects_segments')
 
-    const resList = await (await mcpHttp({ jsonrpc: '2.0', id: 3, method: 'resources/list' })).json() as { result: { resources: { uri: string }[] } }
+    const resList = await (await ask({ jsonrpc: '2.0', id: 3, method: 'resources/list' })).json() as { result: { resources: { uri: string }[] } }
     expect(resList.result.resources.map(r => r.uri)).toEqual(MCP_RESOURCES.map(r => r.uri))
 
-    const routesRead = await (await mcpHttp({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'homou://schema/routes' } })).json() as { result: { contents: { text: string }[] } }
+    const routesRead = await (await ask({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'homou://schema/routes' } })).json() as { result: { contents: { text: string }[] } }
     const routesData = JSON.parse(routesRead.result.contents[0].text) as { routes: { method: string; path: string }[] }
     expect(routesData.routes.length).toBeGreaterThan(100)
     expect(routesData.routes.some(r => r.path === '/api/mcp')).toBe(true)
 
-    const summaryRead = await (await mcpHttp({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'homou://account/summary' } })).json() as { result: { contents: { text: string }[] } }
+    const summaryRead = await (await ask({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'homou://account/summary' } })).json() as { result: { contents: { text: string }[] } }
     const summaryData = JSON.parse(summaryRead.result.contents[0].text) as { pendingApprovals: { count: number } }
     expect(typeof summaryData.pendingApprovals.count).toBe('number')
   })
@@ -88,12 +88,12 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
       expect(getOwn.result.isError).toBe(false)
       expect(JSON.parse(getOwn.result.content[0].text).email).toBe('own-mcp@example.com')
 
-      const getHiddenRes = await mcpHttp({
+      const getHidden = await (await mcpHttp({
         jsonrpc: '2.0', id: 11, method: 'tools/call',
         params: { name: 'homou_request', arguments: { method: 'GET', path: `/contacts/${ownerContact.id}` } },
-      }, { token: repToken.token })
-      expect(getHiddenRes.status).toBe(404)
-      expect((await getHiddenRes.json() as { code: string }).code).toBe('not_found')
+      }, { token: repToken.token })).json() as any
+      expect(getHidden.result.isError).toBe(true)
+      expect(JSON.parse(getHidden.result.content[0].text).code).toBe('not_found')
 
       const cfCfg = await (await mcpHttp({
         jsonrpc: '2.0', id: 12, method: 'tools/call',
@@ -137,7 +137,7 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     }
   })
 
-  it('serves JSON-RPC 2.0 over stdio (both newline-delimited and Content-Length framing) and prints connect configs', async () => {
+  it('serves JSON-RPC 2.0 over stdio (both newline-delimited and Content-Length framing)', async () => {
     const input = new PassThrough()
     const output = new PassThrough()
     const replies: string[] = []
@@ -171,39 +171,16 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     const framed = replies.join('')
     expect(framed).toContain('Content-Length:')
     expect(framed).toContain('homou://schema/routes')
-
-    const cfg = buildConnectConfig('all', { url: 'http://127.0.0.1:4747', token: 'hm_live_example_token' }) as Record<string, unknown>
-    expect(Object.keys(cfg).sort()).toEqual(['antigravity', 'chatgpt', 'claude', 'codex', 'cursor'])
   })
 
-  it('auto-probes live server for stdio MCP and falls back to in-process when unreachable or --in-process', async () => {
-    const srv = http.createServer((req, res) => {
-      res.setHeader('content-type', 'application/json')
-      if (req.url === '/api/health') {
-        res.end(JSON.stringify({ ok: true, app: 'homou-crm', pid: process.pid }))
-        return
-      }
-      res.statusCode = 404
-      res.end(JSON.stringify({ error: 'not_found' }))
-    })
+  it('asks the running CRM over stdio with the token, and says so while it is not running', async () => {
+    const heard: (string | undefined)[] = [], srv = http.createServer((req, res) => { heard.push(req.headers.authorization); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true })) })
     await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()))
-    const port = (srv.address() as { port: number }).port
-    const liveUrl = `http://127.0.0.1:${port}`
-    try {
-      expect(await probeLiveServer(liveUrl)).toBe(true)
-      const httpResolved = await resolveMcpRuntime({ url: liveUrl })
-      expect(httpResolved.mode).toBe('http')
-      expect(httpResolved.url).toBe(liveUrl)
-      const health = await httpResolved.runtime.call({ method: 'GET', path: '/health' })
-      expect(health.ok).toBe(true)
-
-      const forcedInProcess = await resolveMcpRuntime({ url: liveUrl, inProcess: true })
-      expect(forcedInProcess.mode).toBe('in-process')
-
-      const fallback = await resolveMcpRuntime({ url: liveUrl, probe: async () => false })
-      expect(fallback.mode).toBe('in-process')
-    } finally {
-      await new Promise<void>(resolve => srv.close(() => resolve()))
-    }
+    const call = makeHttpCaller(`http://127.0.0.1:${(srv.address() as { port: number }).port}/`, 'hm_live_example_token')
+    expect(await call({ method: 'GET', path: '/health' })).toMatchObject({ ok: true, data: { ok: true } })
+    expect(heard).toEqual(['Bearer hm_live_example_token'])
+    srv.closeAllConnections()
+    await new Promise<void>(resolve => srv.close(() => resolve()))
+    await expect(call({ method: 'GET', path: '/health' })).rejects.toThrow('Homou is not running')
   })
 })

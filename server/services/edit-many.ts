@@ -24,8 +24,8 @@ const KINDS: Record<ManyWhat, { object: 'contact' | 'company' | 'opportunity'; f
   companies: { object: 'company', find: findCompany, save: changeCompany, input: companyInput },
   opportunities: { object: 'opportunity', find: findOpportunity, save: updateOpportunity, input: opportunityInput },
 }
-const MORE: Record<string, string> = { 'contact.company_id': 'companyId', 'opportunity.stage_id': 'stageId', 'opportunity.lost_reason': 'lostReason' }
-const ALONG: Record<string, string> = { stageId: 'position', status: 'lostReason' }
+const MORE: Record<string, string> = { ...Object.fromEntries(['contact', 'company', 'opportunity'].flatMap(on => [[`${on}.project_id`, 'projectId'], [`${on}.segment_id`, 'segmentId']])), 'contact.company_id': 'companyId', 'opportunity.stage_id': 'stageId', 'opportunity.lost_reason': 'lostReason' }
+const ALONG: Record<string, string> = { stageId: 'position', status: 'lostReason', projectId: 'segmentId', segmentId: 'projectId' }
 const UNDO_FOR = 5 * 60_000, fresh = (at: number) => at > Date.now() - UNDO_FOR
 const lockDates = (o: Patch) => seal(JSON.stringify([o.id, o.stageId, o.stageChangedAt, o.status, o.closedAt, Date.now()]))
 function datesOf(id: string, patch: Patch, locked?: string): Patch {
@@ -89,6 +89,7 @@ export function wouldStart(what: ManyWhat, { ids = [], values = {} }: Input): { 
   const pipelineId = stage ? listPipelines().find(p => p.stages.some(s => s.id === stage))?.id : undefined
   const deals = stage || status ? db.all<{ id: string; contactId: string | null; stageId: string; status: string }>(sql`select id, contact_id contactId, stage_id stageId, status from ${opportunities} where id in (select value from json_each(${JSON.stringify(ids)}))`) : []
   const moves = (o: typeof deals[number]): Told[] => { const link = { contactId: o.contactId, opportunityId: o.id }; return [...(stage && stage !== o.stageId ? [{ ...link, type: 'opportunity.stage_changed' as const, data: { from: o.stageId, to: stage, pipelineId } }] : []), ...(status && status !== o.status ? [{ ...link, type: 'opportunity.status_changed' as const, data: { from: o.status, to: status } }] : [])] }
-  const events: Told[] = what === 'contacts' ? [{ type: 'contact.updated', data: { fields: Object.keys(values).map(p => p.replace('company_id', 'company_name')) } }] : [...new Map(deals.map(o => [`${o.stageId} ${o.status}`, o])).values()].flatMap(moves)
+  const told = Object.keys(values).filter(p => !/\.(project|segment)_id$/.test(p))
+  const events: Told[] = what === 'contacts' ? (told.length ? [{ type: 'contact.updated', data: { fields: told.map(p => p.replace('company_id', 'company_name')) } }] : []) : [...new Map(deals.map(o => [`${o.stageId} ${o.status}`, o])).values()].flatMap(moves)
   return { starts: [...new Map(events.flatMap(e => [...heardBy(e), ...ai.hearing(e.type)]).map(({ id, name }) => [id, { id, name }])).values()], goals: asCrm(() => goalsBy(deals.flatMap(moves))), waits: asCrm(() => waitsBy(what, ids, Object.keys(values))) }
 }
